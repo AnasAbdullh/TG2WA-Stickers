@@ -5,6 +5,10 @@ import crypto from "node:crypto";
 import JSZip from "jszip";
 import sharp from "sharp";
 
+// Keep libvips memory and thread usage bounded on Render's 512 MB / 0.1 vCPU tier.
+sharp.cache(false);
+sharp.concurrency(1);
+
 export const APP_STORE_URL =
   "https://apps.apple.com/app/sticker-maker-studio/id1443326857";
 export const ANDROID_RELEASES_URL =
@@ -14,6 +18,9 @@ const STICKER_PACK_URL_REGEX =
   /(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:addstickers|addemoji)\/([a-zA-Z0-9_]{1,64})(?:[/?#][^\s]*)?/i;
 
 const MAX_STICKERS_PER_CHUNK = 30;
+const BATCH_SIZE = 3;
+const PROGRESS_THROTTLE_MS = 3500;
+const MAX_STATIC_WEBP_BYTES = 100 * 1024;
 const USER_RATE_WINDOW_MS = 10 * 60 * 1000;
 const USER_RATE_MAX_PACKS = 3;
 const MAX_QUEUE_SIZE = 20;
@@ -36,12 +43,22 @@ export function chunkArray(items, size = MAX_STICKERS_PER_CHUNK) {
 }
 
 export async function convertToStickerWebp(inputBuffer) {
+  const meta = await sharp(inputBuffer).metadata();
+  const isStatic512Webp =
+    meta.format === "webp" &&
+    meta.width === 512 &&
+    meta.height === 512 &&
+    (!meta.pages || meta.pages <= 1);
+  if (isStatic512Webp && inputBuffer.length <= MAX_STATIC_WEBP_BYTES) {
+    return inputBuffer;
+  }
+
   return sharp(inputBuffer)
     .resize(512, 512, {
       fit: "contain",
       background: { r: 0, g: 0, b: 0, alpha: 0 },
     })
-    .webp({ quality: 80 })
+    .webp({ quality: 80, effort: 1 })
     .toBuffer();
 }
 
@@ -460,34 +477,50 @@ export function createTelegramBot(
 
       let hasAnimatedOrVideo = false;
       const convertedBuffers = [];
+      let lastProgressEditAt = nowFn();
 
-      for (let i = 0; i < stickers.length; i += 1) {
-        const s = stickers[i];
-        const isAnimatedOrVideo = Boolean(s.is_animated || s.is_video);
-        let sourceFileId = s.file_id;
+      for (let i = 0; i < stickers.length; i += BATCH_SIZE) {
+        const batch = stickers.slice(i, i + BATCH_SIZE);
+        const batchResults = await Promise.all(
+          batch.map(async (s) => {
+            const isAnimatedOrVideo = Boolean(s.is_animated || s.is_video);
+            if (isAnimatedOrVideo) {
+              hasAnimatedOrVideo = true;
+            }
+            const sourceFileId = isAnimatedOrVideo
+              ? s.thumbnail?.file_id || s.thumb?.file_id || null
+              : s.file_id;
+            if (!sourceFileId) {
+              return null;
+            }
 
-        if (isAnimatedOrVideo) {
-          hasAnimatedOrVideo = true;
-          sourceFileId = s.thumbnail?.file_id || s.thumb?.file_id || null;
+            try {
+              const rawBuf = await downloadTelegramFile(sourceFileId);
+              return await convertToStickerWebp(rawBuf);
+            } catch {
+              // Skip individual broken sticker without failing the entire pack
+              return null;
+            }
+          })
+        );
+
+        for (const webpBuf of batchResults) {
+          if (webpBuf) {
+            convertedBuffers.push(webpBuf);
+          }
         }
 
-        if (!sourceFileId) {
-          continue;
-        }
-
-        try {
-          const rawBuf = await downloadTelegramFile(sourceFileId);
-          const webpBuf = await convertToStickerWebp(rawBuf);
-          convertedBuffers.push(webpBuf);
-        } catch {
-          // Skip individual broken sticker without failing the entire pack
-        }
-
-        if ((i + 1) % 10 === 0 && i + 1 < stickers.length) {
+        const processedCount = Math.min(i + batch.length, stickers.length);
+        const now = nowFn();
+        if (
+          processedCount < stickers.length &&
+          now - lastProgressEditAt >= PROGRESS_THROTTLE_MS
+        ) {
+          lastProgressEditAt = now;
           await safeEditMessage(
             chatId,
             statusMessageId,
-            msg.progress(i + 1, stickers.length)
+            msg.progress(processedCount, stickers.length)
           );
         }
       }

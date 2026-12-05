@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import http from "node:http";
 import JSZip from "jszip";
 import sharp from "sharp";
@@ -316,5 +317,148 @@ test("POST /api/telegram-webhook routes cleanly and registerTelegramWebhook call
     assert.deepEqual(await okRes.json(), { ok: true });
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("convertToStickerWebp skips re-encoding 512x512 static WebP <= 100 KB and re-encodes larger/other inputs", async () => {
+  const static512Webp = await sharp({
+    create: {
+      width: 512,
+      height: 512,
+      channels: 4,
+      background: { r: 10, g: 20, b: 30, alpha: 1 },
+    },
+  })
+    .webp({ quality: 80 })
+    .toBuffer();
+
+  assert.ok(static512Webp.length <= 100 * 1024);
+  const passthrough = await convertToStickerWebp(static512Webp);
+  assert.equal(passthrough, static512Webp);
+
+  // Create a 512x512 WebP > 100 KB (incompressible random RGBA noise with lossless WebP) to verify compression fallback
+  const noisyRaw = crypto.randomBytes(512 * 512 * 4);
+  const oversized512Webp = await sharp(noisyRaw, {
+    raw: { width: 512, height: 512, channels: 4 },
+  })
+    .webp({ lossless: true })
+    .toBuffer();
+  assert.ok(oversized512Webp.length > 100 * 1024);
+
+  const reencoded = await convertToStickerWebp(oversized512Webp);
+  assert.notEqual(reencoded, oversized512Webp);
+  const meta = await sharp(reencoded).metadata();
+  assert.equal(meta.format, "webp");
+  assert.equal(meta.width, 512);
+  assert.equal(meta.height, 512);
+});
+
+test("createTelegramBot throttles progress editMessageText to >= 3500 ms and preserves batch order", async () => {
+  let fakeNow = 1_700_000_000_000;
+  const progressEdits = [];
+  const sentDocs = [];
+
+  // Create 7 distinct 512x512 WebP stickers so we can verify exact order across 3 batches (3, 3, 1)
+  const stickerBuffers = await Promise.all(
+    Array.from({ length: 7 }, (_, idx) =>
+      sharp({
+        create: {
+          width: 512,
+          height: 512,
+          channels: 4,
+          background: { r: idx * 30, g: 50, b: 100, alpha: 1 },
+        },
+      })
+        .webp({ quality: 80 })
+        .toBuffer()
+    )
+  );
+
+  const stickers = stickerBuffers.map((_, idx) => ({
+    file_id: `STK_${idx}`,
+    is_animated: false,
+    is_video: false,
+  }));
+
+  let downloadCount = 0;
+  const mockFetch = async (url, init) => {
+    const s = String(url);
+    if (s.includes("/sendMessage")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 700 } }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/editMessageText")) {
+      const body = JSON.parse(init.body);
+      if (body.text.includes("Converting stickers:")) {
+        progressEdits.push(body.text);
+      }
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+      });
+    }
+    if (s.includes("/getStickerSet")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: { name: "OrderPack", title: "Order Pack", stickers },
+        }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/getFile")) {
+      const id = new URL(s).searchParams.get("file_id");
+      return new Response(
+        JSON.stringify({ ok: true, result: { file_path: `stickers/${id}.webp` } }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/file/bot")) {
+      const match = s.match(/STK_(\d+)\.webp/);
+      const idx = Number(match[1]);
+      downloadCount += 1;
+      // Advance clock by 2000ms on the 3rd download (end of batch 1) and 2000ms on the 6th (end of batch 2)
+      if (downloadCount === 3 || downloadCount === 6) {
+        fakeNow += 2000;
+      }
+      return new Response(stickerBuffers[idx], { status: 200 });
+    }
+    if (s.includes("/sendDocument")) {
+      const doc = init.body.get("document");
+      const buf = Buffer.from(await doc.arrayBuffer());
+      sentDocs.push(buf);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 701 } }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const bot = createTelegramBot(
+    { BOT_TOKEN: "test_token" },
+    mockFetch,
+    () => fakeNow
+  );
+
+  await bot.handleUpdate({
+    message: {
+      chat: { id: 77 },
+      from: { id: 77, language_code: "en" },
+      text: "https://t.me/addstickers/OrderPack",
+    },
+  });
+
+  // Batch 1 (2000ms < 3500ms) skipped; Batch 2 (4000ms >= 3500ms) triggered 1 progress edit
+  assert.equal(progressEdits.length, 1);
+  assert.ok(progressEdits[0].includes("6 / 7"));
+
+  // Verify exact order of all 7 stickers in the resulting .wastickers ZIP
+  assert.equal(sentDocs.length, 1);
+  const zip = await JSZip.loadAsync(sentDocs[0]);
+  for (let i = 0; i < 7; i += 1) {
+    const filename = `${String(i + 1).padStart(2, "0")}.webp`;
+    const entryBuf = await zip.file(filename).async("nodebuffer");
+    assert.equal(Buffer.compare(entryBuf, stickerBuffers[i]), 0);
   }
 });
