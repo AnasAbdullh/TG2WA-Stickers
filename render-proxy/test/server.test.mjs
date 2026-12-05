@@ -327,3 +327,128 @@ test("/api/latest-release falls back to releases.atom on 403 rate limit and serv
     () => fakeNow
   );
 });
+
+test("POST /api/report-error validates input, forwards escaped Telegram HTML, and enforces 5/hr rate limit", async () => {
+  let fakeNow = 1_700_000_000_000;
+  const sentMessages = [];
+
+  const mockFetch = async (url, init) => {
+    assert.equal(String(url), "https://api.telegram.org/botreport_bot_token/sendMessage");
+    assert.equal(init.method, "POST");
+    const body = JSON.parse(init.body);
+    sentMessages.push(body);
+    return new Response(JSON.stringify({ ok: true, result: { message_id: sentMessages.length } }), {
+      status: 200,
+    });
+  };
+
+  await withServer(
+    { BOT_TOKEN: "report_bot_token", ADMIN_CHAT_ID: "987654321" },
+    mockFetch,
+    async (baseUrl) => {
+      // GET not allowed on /api/report-error
+      const getRes = await fetch(`${baseUrl}/api/report-error`);
+      assert.equal(getRes.status, 405);
+
+      // Empty body -> 400
+      const emptyRes = await fetch(`${baseUrl}/api/report-error`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "9.9.9.9" },
+        body: JSON.stringify({ type: "CRASH" }),
+      });
+      assert.equal(emptyRes.status, 400);
+      assert.deepEqual(await emptyRes.json(), { ok: false, error: "Empty report" });
+
+      // Oversized payload -> 413
+      const hugeRes = await fetch(`${baseUrl}/api/report-error`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "9.9.9.9" },
+        body: JSON.stringify({ userMessage: "x".repeat(35 * 1024) }),
+      });
+      assert.equal(hugeRes.status, 413);
+
+      // Valid reports (5 allowed per hour; first request checks HTML escaping)
+      for (let i = 1; i <= 5; i++) {
+        const res = await fetch(`${baseUrl}/api/report-error`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Forwarded-For": "1.2.3.4" },
+          body: JSON.stringify({
+            type: "USER_ISSUE",
+            appVersion: "1.2.0",
+            deviceModel: "Pixel 8 <pro>",
+            androidVersion: "14 & up",
+            userMessage: i === 1 ? "Stuck <loading> & retrying" : `Report #${i}`,
+            stackTrace: i === 1 ? "java.lang.IllegalStateException: <boom>" : "",
+          }),
+        });
+        assert.equal(res.status, 200);
+        assert.deepEqual(await res.json(), { ok: true });
+      }
+
+      assert.equal(sentMessages.length, 5);
+      assert.equal(sentMessages[0].chat_id, "987654321");
+      assert.equal(sentMessages[0].parse_mode, "HTML");
+      assert.match(sentMessages[0].text, /Pixel 8 &lt;pro&gt; \(Android 14 &amp; up\)/);
+      assert.match(sentMessages[0].text, /Stuck &lt;loading&gt; &amp; retrying/);
+      assert.match(sentMessages[0].text, /&lt;pre&gt;|<pre>.*&lt;boom&gt;.*<\/pre>/s);
+
+      // 6th report from same IP within the hour -> 429
+      const limitedRes = await fetch(`${baseUrl}/api/report-error`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "1.2.3.4" },
+        body: JSON.stringify({ userMessage: "6th request" }),
+      });
+      assert.equal(limitedRes.status, 429);
+      assert.deepEqual(await limitedRes.json(), {
+        ok: false,
+        error: "Too many reports. Try again later.",
+      });
+
+      // Different IP is still allowed
+      const otherIpRes = await fetch(`${baseUrl}/api/report-error`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "5.6.7.8" },
+        body: JSON.stringify({ userMessage: "Different IP" }),
+      });
+      assert.equal(otherIpRes.status, 200);
+
+      // Advance time past 1 hour -> original IP can send again
+      fakeNow += 60 * 60 * 1000 + 1;
+      const resetRes = await fetch(`${baseUrl}/api/report-error`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "1.2.3.4" },
+        body: JSON.stringify({ userMessage: "After 1 hour" }),
+      });
+      assert.equal(resetRes.status, 200);
+    },
+    () => fakeNow
+  );
+
+  // Missing BOT_TOKEN / ADMIN_CHAT_ID -> 500
+  await withServer({}, mockFetch, async (baseUrl) => {
+    const misconfigured = await fetch(`${baseUrl}/api/report-error`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userMessage: "Hello" }),
+    });
+    assert.equal(misconfigured.status, 500);
+    assert.deepEqual(await misconfigured.json(), {
+      ok: false,
+      error: "Server reporting not configured",
+    });
+  });
+
+  // Upstream Telegram error -> 502
+  await withServer(
+    { BOT_TOKEN: "bad", ADMIN_CHAT_ID: "123" },
+    async () => new Response("Bad Gateway", { status: 502 }),
+    async (baseUrl) => {
+      const upstreamErr = await fetch(`${baseUrl}/api/report-error`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userMessage: "Hello" }),
+      });
+      assert.equal(upstreamErr.status, 502);
+    }
+  );
+});

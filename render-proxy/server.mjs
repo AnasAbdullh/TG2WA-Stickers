@@ -11,6 +11,9 @@ const GITHUB_RELEASES_ATOM_URL =
 const GITHUB_RELEASES_BASE_URL =
   "https://github.com/AnasAbdullh/TG2WA-Stickers/releases";
 const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
+const REPORT_RATE_WINDOW_MS = 60 * 60 * 1000;
+const REPORT_RATE_MAX_REQUESTS = 5;
+const MAX_REPORT_BODY_BYTES = 32 * 1024;
 
 function decodeXmlEntities(str) {
   return String(str || "")
@@ -219,7 +222,7 @@ async function handleGetLatestRelease(env, fetchImpl, releaseCache, nowFn, res) 
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, X-TG2WA-Key",
 };
 
@@ -375,12 +378,182 @@ async function handleGetFile(url, env, fetchImpl, res) {
   nodeStream.pipe(res);
 }
 
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function readJsonBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    req.on("data", (chunk) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        req.resume();
+        const err = new Error("PAYLOAD_TOO_LARGE");
+        err.code = "PAYLOAD_TOO_LARGE";
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8").trim();
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          const err = new Error("INVALID_JSON");
+          err.code = "INVALID_JSON";
+          reject(err);
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        const err = new Error("INVALID_JSON");
+        err.code = "INVALID_JSON";
+        reject(err);
+      }
+    });
+
+    req.on("error", () => {
+      if (settled) return;
+      settled = true;
+      const err = new Error("BODY_READ_ERROR");
+      err.code = "BODY_READ_ERROR";
+      reject(err);
+    });
+  });
+}
+
+function getClientIp(req) {
+  const xff = req.headers["x-forwarded-for"];
+  const forwardedIp = typeof xff === "string" ? xff.split(",")[0].trim() : "";
+  return forwardedIp || req.socket?.remoteAddress || "unknown";
+}
+
+function checkReportRateLimit(rateMap, ip, now) {
+  if (rateMap.size > 500) {
+    for (const [key, entry] of rateMap.entries()) {
+      if (now - entry.windowStart > REPORT_RATE_WINDOW_MS) {
+        rateMap.delete(key);
+      }
+    }
+  }
+  const existing = rateMap.get(ip);
+  if (!existing || now - existing.windowStart > REPORT_RATE_WINDOW_MS) {
+    rateMap.set(ip, { count: 1, windowStart: now });
+    return true;
+  }
+  if (existing.count >= REPORT_RATE_MAX_REQUESTS) {
+    return false;
+  }
+  existing.count += 1;
+  return true;
+}
+
+async function handleReportError(req, env, fetchImpl, rateMap, nowFn, res) {
+  let body;
+  try {
+    body = await readJsonBody(req, MAX_REPORT_BODY_BYTES);
+  } catch (err) {
+    if (err?.code === "PAYLOAD_TOO_LARGE") {
+      return sendJson(res, 413, { ok: false, error: "Payload too large" });
+    }
+    return sendJson(res, 400, { ok: false, error: "Invalid JSON payload" });
+  }
+
+  const ip = getClientIp(req);
+  if (!checkReportRateLimit(rateMap, ip, nowFn())) {
+    return sendJson(res, 429, {
+      ok: false,
+      error: "Too many reports. Try again later.",
+    });
+  }
+
+  const type =
+    typeof body.type === "string" && body.type.trim()
+      ? body.type.trim().slice(0, 40)
+      : "UNKNOWN";
+  const appVersion =
+    typeof body.appVersion === "string" && body.appVersion.trim()
+      ? body.appVersion.trim().slice(0, 40)
+      : "unknown";
+  const deviceModel =
+    typeof body.deviceModel === "string" && body.deviceModel.trim()
+      ? body.deviceModel.trim().slice(0, 80)
+      : "unknown";
+  const androidVersion =
+    typeof body.androidVersion === "string" && body.androidVersion.trim()
+      ? body.androidVersion.trim().slice(0, 40)
+      : "unknown";
+  const userMessage = typeof body.userMessage === "string" ? body.userMessage.trim() : "";
+  const stackTrace = typeof body.stackTrace === "string" ? body.stackTrace.trim() : "";
+
+  if (!stackTrace && !userMessage) {
+    return sendJson(res, 400, { ok: false, error: "Empty report" });
+  }
+
+  const botToken = env.BOT_TOKEN || env.TELEGRAM_BOT_TOKEN;
+  const adminChatId = env.ADMIN_CHAT_ID;
+  if (!botToken || !adminChatId) {
+    return sendJson(res, 500, { ok: false, error: "Server reporting not configured" });
+  }
+
+  let text = `🚨 <b>TG2WA ${escapeHtml(type)}</b>\n`;
+  text += `<b>Version:</b> v${escapeHtml(appVersion)}\n`;
+  text += `<b>Device:</b> ${escapeHtml(deviceModel)} (Android ${escapeHtml(androidVersion)})\n\n`;
+  if (userMessage) {
+    text += `<b>User Note:</b>\n${escapeHtml(userMessage.slice(0, 1000))}\n\n`;
+  }
+  if (stackTrace) {
+    const prefix = "<b>Details:</b>\n<pre>";
+    const suffix = "</pre>";
+    const maxEscapedLen = Math.max(200, 4096 - text.length - prefix.length - suffix.length);
+    let escapedDetails = escapeHtml(stackTrace.slice(0, 2800));
+    if (escapedDetails.length > maxEscapedLen) {
+      escapedDetails = escapedDetails.slice(0, maxEscapedLen - 3) + "...";
+    }
+    text += `${prefix}${escapedDetails}${suffix}`;
+  }
+
+  const tgRes = await fetchImpl(
+    `https://api.telegram.org/bot${botToken}/sendMessage`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: adminChatId,
+        text,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      }),
+    }
+  );
+
+  if (!tgRes.ok) {
+    return sendJson(res, 502, { ok: false, error: "Failed to forward report" });
+  }
+
+  return sendJson(res, 200, { ok: true });
+}
+
 export function createRequestHandler(
   env = process.env,
   fetchImpl = globalThis.fetch,
   nowFn = () => Date.now()
 ) {
   const releaseCache = { data: null, cachedAt: 0 };
+  const reportRateLimits = new Map();
 
   return async (req, res) => {
     if (req.method === "OPTIONS") {
@@ -389,14 +562,26 @@ export function createRequestHandler(
       return;
     }
 
-    if (req.method !== "GET") {
-      return sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" });
-    }
-
     const host = req.headers.host || "localhost";
     const url = new URL(req.url || "/", `http://${host}`);
 
     try {
+      if (url.pathname === "/api/report-error") {
+        if (req.method !== "POST") {
+          return sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" });
+        }
+        const configuredKey =
+          typeof env.APP_CLIENT_KEY === "string" ? env.APP_CLIENT_KEY.trim() : "";
+        if (configuredKey && req.headers["x-tg2wa-key"] !== configuredKey) {
+          return sendJson(res, 401, { error: "UNAUTHORIZED" });
+        }
+        return await handleReportError(req, env, fetchImpl, reportRateLimits, nowFn, res);
+      }
+
+      if (req.method !== "GET") {
+        return sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" });
+      }
+
       if (url.pathname === "/api/latest-release") {
         const configuredKey =
           typeof env.APP_CLIENT_KEY === "string" ? env.APP_CLIENT_KEY.trim() : "";
