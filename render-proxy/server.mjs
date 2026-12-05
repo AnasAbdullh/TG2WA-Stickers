@@ -4,6 +4,79 @@ import { fileURLToPath } from "node:url";
 
 const PACK_NAME_REGEX = /^[a-zA-Z0-9_]{1,64}$/;
 const FILE_ID_REGEX = /^[a-zA-Z0-9_-]{10,256}$/;
+const GITHUB_LATEST_RELEASE_URL =
+  "https://api.github.com/repos/AnasAbdullh/TG2WA-Stickers/releases/latest";
+const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function pickApkAssetUrl(assets, fallbackUrl) {
+  const list = Array.isArray(assets) ? assets : [];
+  const validApks = list.filter(
+    (asset) =>
+      typeof asset?.name === "string" &&
+      asset.name.toLowerCase().endsWith(".apk") &&
+      typeof asset?.browser_download_url === "string" &&
+      asset.browser_download_url.length > 0
+  );
+  const arm64 = validApks.find((asset) =>
+    asset.name.toLowerCase().endsWith("arm64-v8a-release.apk")
+  );
+  return arm64?.browser_download_url ?? validApks[0]?.browser_download_url ?? fallbackUrl;
+}
+
+async function handleGetLatestRelease(fetchImpl, releaseCache, nowFn, res) {
+  const now = nowFn();
+  if (releaseCache.data && now - releaseCache.cachedAt < RELEASE_CACHE_TTL_MS) {
+    return sendJson(res, 200, releaseCache.data, {
+      "Cache-Control": "public, max-age=300",
+    });
+  }
+
+  const ghResp = await fetchImpl(GITHUB_LATEST_RELEASE_URL, {
+    method: "GET",
+    headers: {
+      "User-Agent": "TG2WA-Proxy",
+      Accept: "application/vnd.github+json",
+    },
+  });
+
+  if (!ghResp.ok) {
+    const status = ghResp.status === 404 ? 404 : 502;
+    return sendJson(res, status, {
+      error: ghResp.status === 404 ? "NO_RELEASE_FOUND" : "UPSTREAM_GITHUB_ERROR",
+    });
+  }
+
+  let release;
+  try {
+    release = await ghResp.json();
+  } catch {
+    return sendJson(res, 502, { error: "UPSTREAM_INVALID_RESPONSE" });
+  }
+
+  const tagName = String(release?.tag_name ?? "").trim();
+  if (!tagName) {
+    return sendJson(res, 502, { error: "UPSTREAM_INVALID_RESPONSE" });
+  }
+
+  const releaseUrl = String(
+    release?.html_url ?? "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest"
+  );
+  const parsed = {
+    version: tagName.replace(/^v/i, ""),
+    tagName,
+    title: String(release?.name ?? tagName).trim() || tagName,
+    changelog: String(release?.body ?? "").trim(),
+    apkUrl: pickApkAssetUrl(release?.assets, releaseUrl),
+    releaseUrl,
+  };
+
+  releaseCache.data = parsed;
+  releaseCache.cachedAt = now;
+
+  return sendJson(res, 200, parsed, {
+    "Cache-Control": "public, max-age=300",
+  });
+}
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -163,7 +236,13 @@ async function handleGetFile(url, env, fetchImpl, res) {
   nodeStream.pipe(res);
 }
 
-export function createRequestHandler(env = process.env, fetchImpl = globalThis.fetch) {
+export function createRequestHandler(
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  nowFn = () => Date.now()
+) {
+  const releaseCache = { data: null, cachedAt: 0 };
+
   return async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, CORS_HEADERS);
@@ -175,14 +254,23 @@ export function createRequestHandler(env = process.env, fetchImpl = globalThis.f
       return sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" });
     }
 
-    if (!env.TELEGRAM_BOT_TOKEN) {
-      return sendJson(res, 500, { error: "SERVER_MISCONFIGURED" });
-    }
-
     const host = req.headers.host || "localhost";
     const url = new URL(req.url || "/", `http://${host}`);
 
     try {
+      if (url.pathname === "/api/latest-release") {
+        const configuredKey =
+          typeof env.APP_CLIENT_KEY === "string" ? env.APP_CLIENT_KEY.trim() : "";
+        if (configuredKey && req.headers["x-tg2wa-key"] !== configuredKey) {
+          return sendJson(res, 401, { error: "UNAUTHORIZED" });
+        }
+        return await handleGetLatestRelease(fetchImpl, releaseCache, nowFn, res);
+      }
+
+      if (!env.TELEGRAM_BOT_TOKEN) {
+        return sendJson(res, 500, { error: "SERVER_MISCONFIGURED" });
+      }
+
       if (url.pathname === "/health") {
         return sendJson(res, 200, { status: "ok" });
       }

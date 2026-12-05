@@ -17,6 +17,9 @@ import com.tg2wa.stickers.domain.converter.StaticWebpConverter
 import com.tg2wa.stickers.domain.converter.TgsVectorConverter
 import com.tg2wa.stickers.domain.converter.TrayIconGenerator
 import com.tg2wa.stickers.domain.converter.WebmVideoConverter
+import com.tg2wa.stickers.update.SharedPreferencesUpdatePreferences
+import com.tg2wa.stickers.update.UpdateChecker
+import okhttp3.OkHttpClient
 import java.io.File
 
 class ProxySettingsStore(context: Context) {
@@ -44,7 +47,13 @@ class AppContainer(context: Context) {
     private val appContext = context.applicationContext
     val database: AppDatabase = AppDatabase.getInstance(appContext)
     val proxySettings: ProxySettingsStore = ProxySettingsStore(appContext)
-    val apiClient: ProxyApiClient = ProxyApiClient()
+    private val httpClient: OkHttpClient = ProxyApiClient.defaultOkHttpClient()
+    val apiClient: ProxyApiClient = ProxyApiClient(okHttpClient = httpClient)
+    val updateChecker: UpdateChecker = UpdateChecker(
+        okHttpClient = httpClient,
+        baseUrlProvider = { proxySettings.getProxyBaseUrl() },
+        updatePreferences = SharedPreferencesUpdatePreferences(appContext)
+    )
 
     private val ffmpegRunner = FFmpegKitRunner()
     private val permanentStickersDir: File = File(appContext.filesDir, "stickers").apply { mkdirs() }

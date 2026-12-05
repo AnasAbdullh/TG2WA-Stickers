@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { createRequestHandler } from "../server.mjs";
 
-async function withServer(env, fetchImpl, fn) {
-  const server = http.createServer(createRequestHandler(env, fetchImpl));
+async function withServer(env, fetchImpl, fn, nowFn = () => Date.now()) {
+  const server = http.createServer(createRequestHandler(env, fetchImpl, nowFn));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -161,4 +161,106 @@ test("streams /api/file bytes and rejects path traversal", async () => {
     const bytes = new Uint8Array(await fileRes.arrayBuffer());
     assert.deepEqual(Array.from(bytes), [10, 20, 30, 40]);
   });
+});
+
+test("/api/latest-release extracts arm64-v8a APK and caches for 15 minutes", async () => {
+  let fetchCalls = 0;
+  let fakeNow = 1_700_000_000_000;
+  const mockFetch = async (url, init) => {
+    fetchCalls += 1;
+    assert.equal(
+      String(url),
+      "https://api.github.com/repos/AnasAbdullh/TG2WA-Stickers/releases/latest"
+    );
+    assert.equal(init?.headers?.["User-Agent"], "TG2WA-Proxy");
+    return new Response(
+      JSON.stringify({
+        tag_name: "v1.1.0",
+        name: "TG2WA Stickers v1.1.0",
+        body: "- In-app update checker\n- Smaller APK",
+        html_url: "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/tag/v1.1.0",
+        assets: [
+          {
+            name: "app-armeabi-v7a-release.apk",
+            browser_download_url: "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/download/v1.1.0/app-armeabi-v7a-release.apk",
+          },
+          {
+            name: "app-arm64-v8a-release.apk",
+            browser_download_url: "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/download/v1.1.0/app-arm64-v8a-release.apk",
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  await withServer(
+    { TELEGRAM_BOT_TOKEN: "secret" },
+    mockFetch,
+    async (baseUrl) => {
+      const first = await fetch(`${baseUrl}/api/latest-release`);
+      assert.equal(first.status, 200);
+      assert.deepEqual(await first.json(), {
+        version: "1.1.0",
+        tagName: "v1.1.0",
+        title: "TG2WA Stickers v1.1.0",
+        changelog: "- In-app update checker\n- Smaller APK",
+        apkUrl:
+          "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/download/v1.1.0/app-arm64-v8a-release.apk",
+        releaseUrl: "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/tag/v1.1.0",
+      });
+      assert.equal(fetchCalls, 1);
+
+      // Within 15 minutes -> cached
+      fakeNow += 14 * 60 * 1000;
+      const cached = await fetch(`${baseUrl}/api/latest-release`);
+      assert.equal(cached.status, 200);
+      assert.equal(fetchCalls, 1);
+
+      // After 15 minutes -> re-fetches
+      fakeNow += 2 * 60 * 1000;
+      const refreshed = await fetch(`${baseUrl}/api/latest-release`);
+      assert.equal(refreshed.status, 200);
+      assert.equal(fetchCalls, 2);
+    },
+    () => fakeNow
+  );
+});
+
+test("/api/latest-release falls back cleanly on assets and handles GitHub errors", async () => {
+  const mockFetch = async () =>
+    new Response(
+      JSON.stringify({
+        tag_name: "v1.2.0",
+        name: "",
+        body: "Notes",
+        html_url: "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/tag/v1.2.0",
+        assets: [
+          {
+            name: "app-universal-release.apk",
+            browser_download_url: "https://example.com/app-universal-release.apk",
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+
+  await withServer({}, mockFetch, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/latest-release`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.version, "1.2.0");
+    assert.equal(json.title, "v1.2.0");
+    assert.equal(json.apkUrl, "https://example.com/app-universal-release.apk");
+  });
+
+  await withServer(
+    {},
+    async () => new Response("Not Found", { status: 404 }),
+    async (baseUrl) => {
+      const errRes = await fetch(`${baseUrl}/api/latest-release`);
+      assert.equal(errRes.status, 404);
+      assert.equal((await errRes.json()).error, "NO_RELEASE_FOUND");
+    }
+  );
 });

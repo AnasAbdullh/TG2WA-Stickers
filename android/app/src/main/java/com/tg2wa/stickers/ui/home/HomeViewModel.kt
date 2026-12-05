@@ -8,12 +8,15 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.data.remote.ProxyApiClient
 import com.tg2wa.stickers.domain.model.ConversionProgress
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.update.LatestReleaseInfo
+import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
 import com.tg2wa.stickers.worker.PackConversionWorker
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +39,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TG2WAApplication
     private val repository = app.container.repository
     private val proxySettings = app.container.proxySettings
+    private val updateChecker = app.container.updateChecker
     private val workManager = WorkManager.getInstance(application)
 
     private val _inputText = MutableStateFlow("")
@@ -54,6 +58,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _navigateHomeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val navigateHomeEvents: SharedFlow<Unit> = _navigateHomeEvents.asSharedFlow()
 
+    private val _availableUpdate = MutableStateFlow<LatestReleaseInfo?>(null)
+    val availableUpdate: StateFlow<LatestReleaseInfo?> = _availableUpdate.asStateFlow()
+
+    private val _isCheckingForUpdates = MutableStateFlow(false)
+    val isCheckingForUpdates: StateFlow<Boolean> = _isCheckingForUpdates.asStateFlow()
+
     val packs: StateFlow<List<StickerPack>> = combine(
         repository.observeAllPacks(),
         _whitelistRefreshTick
@@ -70,6 +80,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         restoreActiveConversionIfRunning()
+        checkForUpdatesInBackground()
     }
 
     private fun restoreActiveConversionIfRunning() {
@@ -244,5 +255,48 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearFeedback() {
         _feedbackMessage.value = null
+    }
+
+    private fun checkForUpdatesInBackground() {
+        viewModelScope.launch {
+            val outcome = updateChecker.checkForUpdates(ignoreIgnoredPreference = false)
+            if (outcome is UpdateCheckOutcome.UpdateAvailable) {
+                _availableUpdate.value = outcome.release
+            }
+        }
+    }
+
+    fun checkForUpdatesManually() {
+        if (_isCheckingForUpdates.value) return
+        viewModelScope.launch {
+            _isCheckingForUpdates.value = true
+            try {
+                when (val outcome = updateChecker.checkForUpdates(ignoreIgnoredPreference = true)) {
+                    is UpdateCheckOutcome.UpdateAvailable -> {
+                        _availableUpdate.value = outcome.release
+                    }
+                    UpdateCheckOutcome.UpToDate -> {
+                        _feedbackMessage.value = app.getString(
+                            R.string.update_up_to_date,
+                            BuildConfig.VERSION_NAME
+                        )
+                    }
+                    UpdateCheckOutcome.Ignored, UpdateCheckOutcome.Failed -> {
+                        _feedbackMessage.value = app.getString(R.string.update_check_failed)
+                    }
+                }
+            } finally {
+                _isCheckingForUpdates.value = false
+            }
+        }
+    }
+
+    fun ignoreAvailableUpdate(release: LatestReleaseInfo) {
+        updateChecker.ignoreVersion(release.resolvedVersion)
+        _availableUpdate.value = null
+    }
+
+    fun dismissUpdateDialog() {
+        _availableUpdate.value = null
     }
 }

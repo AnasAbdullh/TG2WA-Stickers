@@ -72,4 +72,13 @@
     <string name="worker_empty_pack">لا تحتوي هذه الحزمة على ملصقات.</string>
     <string name="worker_conversion_complete">اكتمل التحويل</string>
     <string name="worker_conversion_failed">فشل تحويل حزمة الملصقات.</string>
+    <string name="update_dialog_title">تحديث جديد متوفر</string>
+    <string name="update_action_update">تحديث</string>
+    <string name="update_action_ignore">تجاهل</string>
+    <string name="update_no_changelog">تحسينات في الأداء وإصلاح للأخطاء.</string>
+    <string name="update_check_button">التحقق من التحديثات</string>
+    <string name="update_checking">جارٍ التحقق…</string>
+    <string name="update_up_to_date">أنت تستخدم أحدث إصدار (v%1$s).</string>
+    <string name="update_check_failed">تعذر التحقق من التحديثات حالياً.</string>
+    <string name="update_current_version">الإصدار الحالي: v%1$s</string>
 </resources>

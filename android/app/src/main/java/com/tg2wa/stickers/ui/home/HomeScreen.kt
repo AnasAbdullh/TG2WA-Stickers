@@ -2,6 +2,8 @@ package com.tg2wa.stickers.ui.home
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +40,9 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,8 +77,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.ui.common.UpdateAvailableDialog
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
 import com.tg2wa.stickers.ui.progress.ConversionProgressSheet
 import java.io.File
@@ -94,10 +100,18 @@ fun HomeScreen(
     val packs by viewModel.packs.collectAsStateWithLifecycle()
     val conversionProgress by viewModel.conversionProgress.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val isCheckingForUpdates by viewModel.isCheckingForUpdates.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var packPendingDelete by remember { mutableStateOf<StickerPack?>(null) }
     var showProxyDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(availableUpdate) {
+        if (availableUpdate != null) {
+            showProxyDialog = false
+        }
+    }
 
     val exportController = rememberWhatsAppExportController(
         onAdded = {
@@ -282,7 +296,7 @@ fun HomeScreen(
             onDismissRequest = { showProxyDialog = false },
             title = { Text(stringResource(R.string.proxy_dialog_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = stringResource(R.string.proxy_dialog_subtitle),
                         style = MaterialTheme.typography.bodySmall,
@@ -295,6 +309,31 @@ fun HomeScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.update_current_version,
+                            BuildConfig.VERSION_NAME
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.checkForUpdatesManually() },
+                        enabled = !isCheckingForUpdates,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isCheckingForUpdates) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.update_checking))
+                        } else {
+                            Text(stringResource(R.string.update_check_button))
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -312,6 +351,33 @@ fun HomeScreen(
                 TextButton(onClick = { showProxyDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
+            }
+        )
+    }
+
+    availableUpdate?.let { release ->
+        UpdateAvailableDialog(
+            release = release,
+            onUpdateClick = { target ->
+                val targetUrl = target.downloadTargetUrl
+                if (targetUrl.startsWith("https://", ignoreCase = true) ||
+                    targetUrl.startsWith("http://", ignoreCase = true)
+                ) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                        )
+                    }.onFailure {
+                        viewModel.showFeedback(context.getString(R.string.update_check_failed))
+                    }
+                }
+                viewModel.dismissUpdateDialog()
+            },
+            onIgnoreClick = { target ->
+                viewModel.ignoreAvailableUpdate(target)
+            },
+            onDismiss = {
+                viewModel.dismissUpdateDialog()
             }
         )
     }

@@ -72,4 +72,13 @@
     <string name="worker_empty_pack">This Telegram pack has no stickers.</string>
     <string name="worker_conversion_complete">Conversion complete</string>
     <string name="worker_conversion_failed">Sticker pack conversion failed.</string>
+    <string name="update_dialog_title">New Update Available</string>
+    <string name="update_action_update">Update</string>
+    <string name="update_action_ignore">Ignore</string>
+    <string name="update_no_changelog">Bug fixes and performance improvements.</string>
+    <string name="update_check_button">Check for Updates</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_up_to_date">You\'re on the latest version (v%1$s).</string>
+    <string name="update_check_failed">Couldn\'t check for updates right now.</string>
+    <string name="update_current_version">Current version: v%1$s</string>
 </resources>
