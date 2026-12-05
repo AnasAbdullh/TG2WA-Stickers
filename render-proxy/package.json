@@ -1,0 +1,14 @@
+{
+  "name": "tg2wa-render-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Node.js Telegram sticker proxy for Render",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/server.test.mjs"
+  }
+}

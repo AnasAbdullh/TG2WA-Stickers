@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: tg2wa-sticker-proxy
+    runtime: node
+    plan: free
+    rootDir: render-proxy
+    buildCommand: ""
+    startCommand: node server.mjs
+    healthCheckPath: /health
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: APP_CLIENT_KEY
+        sync: false

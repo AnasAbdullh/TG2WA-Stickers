@@ -1,0 +1,15 @@
+{
+  "name": "tg2wa-sticker-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateless Cloudflare Worker proxy for TG2WA Telegram sticker fetching",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/index.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

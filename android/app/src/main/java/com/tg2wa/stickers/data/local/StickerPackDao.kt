@@ -1,0 +1,89 @@
+package com.tg2wa.stickers.data.local
+
+import androidx.room.Dao
+import androidx.room.Embedded
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Relation
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+data class StickerPackWithStickers(
+    @Embedded val pack: StickerPackEntity,
+    @Relation(
+        parentColumn = "identifier",
+        entityColumn = "packIdentifier"
+    )
+    val stickers: List<StickerEntity>
+)
+
+@Dao
+interface StickerPackDao {
+    @Transaction
+    @Query("SELECT * FROM sticker_packs ORDER BY createdAt DESC")
+    fun observeAllPacksWithStickers(): Flow<List<StickerPackWithStickers>>
+
+    @Transaction
+    @Query("SELECT * FROM sticker_packs WHERE identifier = :identifier LIMIT 1")
+    fun observePackWithStickers(identifier: String): Flow<StickerPackWithStickers?>
+
+    @Transaction
+    @Query("SELECT * FROM sticker_packs ORDER BY createdAt DESC")
+    fun getAllPacksWithStickers(): List<StickerPackWithStickers>
+
+    @Transaction
+    @Query("SELECT * FROM sticker_packs WHERE identifier = :identifier LIMIT 1")
+    fun getPackWithStickers(identifier: String): StickerPackWithStickers?
+
+    @Query("SELECT * FROM stickers WHERE packIdentifier = :packIdentifier ORDER BY id ASC")
+    fun getStickersForPack(packIdentifier: String): List<StickerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPack(pack: StickerPackEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStickers(stickers: List<StickerEntity>)
+
+    @Query("DELETE FROM stickers WHERE packIdentifier = :packIdentifier")
+    suspend fun deleteStickersForPack(packIdentifier: String)
+
+    @Transaction
+    suspend fun insertPackWithStickers(pack: StickerPackEntity, stickers: List<StickerEntity>) {
+        deleteStickersForPack(pack.identifier)
+        insertPack(pack)
+        insertStickers(stickers)
+    }
+
+    @Query(
+        "UPDATE sticker_packs SET name = :name, publisher = :publisher, imageDataVersion = :imageDataVersion WHERE identifier = :identifier"
+    )
+    suspend fun updatePackMetadata(
+        identifier: String,
+        name: String,
+        publisher: String,
+        imageDataVersion: String
+    )
+
+    @Query("DELETE FROM sticker_packs WHERE identifier = :identifier")
+    suspend fun deletePackByIdentifier(identifier: String)
+
+    @Query("SELECT identifier FROM sticker_packs WHERE sourceTelegramName = :sourceTelegramName")
+    suspend fun getIdentifiersBySourceTelegramName(sourceTelegramName: String): List<String>
+
+    @Query("DELETE FROM sticker_packs WHERE sourceTelegramName = :sourceTelegramName")
+    suspend fun deletePacksBySourceTelegramName(sourceTelegramName: String)
+
+    @Transaction
+    suspend fun replacePacksForSource(
+        sourceTelegramName: String,
+        bundles: List<Pair<StickerPackEntity, List<StickerEntity>>>
+    ) {
+        deletePacksBySourceTelegramName(sourceTelegramName)
+        for ((pack, stickers) in bundles) {
+            deleteStickersForPack(pack.identifier)
+            insertPack(pack)
+            insertStickers(stickers)
+        }
+    }
+}

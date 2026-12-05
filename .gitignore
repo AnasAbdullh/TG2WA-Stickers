@@ -1,0 +1,36 @@
+# Keystores & Signing Secrets
+*.jks
+*.keystore
+keystore.properties
+android/keystore/
+
+# Local & Environment Config
+local.properties
+.env
+.env.*
+
+# Build Outputs & Caches
+build/
+**/build/
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+.idea/
+*.iml
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Node / Proxy Local Artifacts
+node_modules/
+**/node_modules/
+.wrangler/
+**/.wrangler/
+
+# OS / Misc
+.DS_Store
+Thumbs.db
+captures/
+.cxx/

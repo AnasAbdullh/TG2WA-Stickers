@@ -1,0 +1,24 @@
+# Keystores & Signing Secrets
+*.jks
+*.keystore
+keystore.properties
+keystore/
+
+# Local Config
+local.properties
+.env
+.env.*
+
+# Build & IDE Artifacts
+build/
+app/build/
+.gradle/
+.kotlin/
+.idea/
+*.iml
+*.apk
+*.aab
+*.ap_
+*.dex
+.cxx/
+captures/
