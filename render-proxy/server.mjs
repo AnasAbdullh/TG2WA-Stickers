@@ -6,7 +6,160 @@ const PACK_NAME_REGEX = /^[a-zA-Z0-9_]{1,64}$/;
 const FILE_ID_REGEX = /^[a-zA-Z0-9_-]{10,256}$/;
 const GITHUB_LATEST_RELEASE_URL =
   "https://api.github.com/repos/AnasAbdullh/TG2WA-Stickers/releases/latest";
+const GITHUB_RELEASES_ATOM_URL =
+  "https://github.com/AnasAbdullh/TG2WA-Stickers/releases.atom";
+const GITHUB_RELEASES_BASE_URL =
+  "https://github.com/AnasAbdullh/TG2WA-Stickers/releases";
 const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function decodeXmlEntities(str) {
+  return String(str || "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
+}
+
+function cleanAtomChangelog(rawContent) {
+  // Decode outer XML-escaped HTML, normalize block breaks to newlines, then strip tags
+  const html = decodeXmlEntities(rawContent);
+  const withNewlines = html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "- ");
+  const stripped = withNewlines.replace(/<[^>]+>/g, "");
+  return decodeXmlEntities(stripped)
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function parseLatestAtomEntry(xml) {
+  const entryMatch = xml.match(/<entry\b[^>]*>([\s\S]*?)<\/entry>/i);
+  if (!entryMatch) return null;
+  const entry = entryMatch[1];
+
+  const linkMatch =
+    entry.match(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*>/i) ||
+    entry.match(/<link\b[^>]*>([^<]+)<\/link>/i);
+  const rawHref = linkMatch ? decodeXmlEntities(linkMatch[1]).trim() : "";
+
+  let tagName = "";
+  const tagFromHref = rawHref.match(/\/releases\/tag\/([^/?#]+)/i);
+  if (tagFromHref) {
+    tagName = decodeURIComponent(tagFromHref[1]).trim();
+  }
+  if (!tagName) {
+    const idMatch = entry.match(/<id\b[^>]*>([\s\S]*?)<\/id>/i);
+    if (idMatch) {
+      const parts = decodeXmlEntities(idMatch[1]).trim().split("/");
+      tagName = parts[parts.length - 1]?.trim() ?? "";
+    }
+  }
+  if (!tagName) return null;
+
+  const titleMatch = entry.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeXmlEntities(titleMatch[1]).trim() : tagName;
+
+  const contentMatch = entry.match(/<content\b[^>]*>([\s\S]*?)<\/content>/i);
+  const changelog = contentMatch ? cleanAtomChangelog(contentMatch[1]) : "";
+
+  const releaseUrl = rawHref || `${GITHUB_RELEASES_BASE_URL}/tag/${encodeURIComponent(tagName)}`;
+  const apkUrl = `${GITHUB_RELEASES_BASE_URL}/download/${encodeURIComponent(tagName)}/app-arm64-v8a-release.apk`;
+
+  return {
+    version: tagName.replace(/^v/i, ""),
+    tagName,
+    title: title || tagName,
+    changelog,
+    apkUrl,
+    releaseUrl,
+  };
+}
+
+async function fetchLatestFromApi(env, fetchImpl) {
+  const headers = {
+    "User-Agent": "TG2WA-Proxy",
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  const githubToken = typeof env.GITHUB_TOKEN === "string" ? env.GITHUB_TOKEN.trim() : "";
+  if (githubToken) {
+    headers.Authorization = `Bearer ${githubToken}`;
+  }
+
+  let ghResp;
+  try {
+    ghResp = await fetchImpl(GITHUB_LATEST_RELEASE_URL, { method: "GET", headers });
+  } catch (err) {
+    return { ok: false, status: 502, detail: `api fetch error: ${err?.message || "network"}` };
+  }
+
+  if (!ghResp.ok) {
+    const bodyText = await ghResp.text().catch(() => "");
+    return {
+      ok: false,
+      status: ghResp.status,
+      detail: bodyText.slice(0, 200) || `GitHub API HTTP ${ghResp.status}`,
+    };
+  }
+
+  let release;
+  try {
+    release = await ghResp.json();
+  } catch {
+    return { ok: false, status: 502, detail: "GitHub API returned invalid JSON" };
+  }
+
+  const tagName = String(release?.tag_name ?? "").trim();
+  if (!tagName) {
+    return { ok: false, status: 502, detail: "GitHub API response missing tag_name" };
+  }
+
+  const releaseUrl = String(
+    release?.html_url ?? `${GITHUB_RELEASES_BASE_URL}/latest`
+  );
+  return {
+    ok: true,
+    data: {
+      version: tagName.replace(/^v/i, ""),
+      tagName,
+      title: String(release?.name ?? tagName).trim() || tagName,
+      changelog: String(release?.body ?? "").trim(),
+      apkUrl: pickApkAssetUrl(release?.assets, releaseUrl),
+      releaseUrl,
+    },
+  };
+}
+
+async function fetchLatestFromAtom(fetchImpl) {
+  let atomResp;
+  try {
+    atomResp = await fetchImpl(GITHUB_RELEASES_ATOM_URL, {
+      method: "GET",
+      headers: {
+        "User-Agent": "TG2WA-Proxy",
+        Accept: "application/atom+xml, application/xml, text/xml",
+      },
+    });
+  } catch (err) {
+    return { ok: false, status: 502, detail: `atom fetch error: ${err?.message || "network"}` };
+  }
+
+  if (!atomResp.ok) {
+    return { ok: false, status: atomResp.status, detail: `GitHub Atom HTTP ${atomResp.status}` };
+  }
+
+  const xml = await atomResp.text().catch(() => "");
+  const parsed = parseLatestAtomEntry(xml);
+  if (!parsed) {
+    return { ok: false, status: 404, detail: "No <entry> found in releases.atom" };
+  }
+  return { ok: true, data: parsed };
+}
 
 function pickApkAssetUrl(assets, fallbackUrl) {
   const list = Array.isArray(assets) ? assets : [];
@@ -23,7 +176,7 @@ function pickApkAssetUrl(assets, fallbackUrl) {
   return arm64?.browser_download_url ?? validApks[0]?.browser_download_url ?? fallbackUrl;
 }
 
-async function handleGetLatestRelease(fetchImpl, releaseCache, nowFn, res) {
+async function handleGetLatestRelease(env, fetchImpl, releaseCache, nowFn, res) {
   const now = nowFn();
   if (releaseCache.data && now - releaseCache.cachedAt < RELEASE_CACHE_TTL_MS) {
     return sendJson(res, 200, releaseCache.data, {
@@ -31,50 +184,36 @@ async function handleGetLatestRelease(fetchImpl, releaseCache, nowFn, res) {
     });
   }
 
-  const ghResp = await fetchImpl(GITHUB_LATEST_RELEASE_URL, {
-    method: "GET",
-    headers: {
-      "User-Agent": "TG2WA-Proxy",
-      Accept: "application/vnd.github+json",
-    },
-  });
-
-  if (!ghResp.ok) {
-    const status = ghResp.status === 404 ? 404 : 502;
-    return sendJson(res, status, {
-      error: ghResp.status === 404 ? "NO_RELEASE_FOUND" : "UPSTREAM_GITHUB_ERROR",
+  const apiResult = await fetchLatestFromApi(env, fetchImpl);
+  if (apiResult.ok) {
+    releaseCache.data = apiResult.data;
+    releaseCache.cachedAt = now;
+    return sendJson(res, 200, apiResult.data, {
+      "Cache-Control": "public, max-age=300",
     });
   }
 
-  let release;
-  try {
-    release = await ghResp.json();
-  } catch {
-    return sendJson(res, 502, { error: "UPSTREAM_INVALID_RESPONSE" });
+  const atomResult = await fetchLatestFromAtom(fetchImpl);
+  if (atomResult.ok) {
+    releaseCache.data = atomResult.data;
+    releaseCache.cachedAt = now;
+    return sendJson(res, 200, atomResult.data, {
+      "Cache-Control": "public, max-age=300",
+    });
   }
 
-  const tagName = String(release?.tag_name ?? "").trim();
-  if (!tagName) {
-    return sendJson(res, 502, { error: "UPSTREAM_INVALID_RESPONSE" });
+  if (releaseCache.data) {
+    return sendJson(res, 200, releaseCache.data, {
+      "Cache-Control": "public, max-age=60",
+      "X-TG2WA-Stale": "1",
+    });
   }
 
-  const releaseUrl = String(
-    release?.html_url ?? "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest"
-  );
-  const parsed = {
-    version: tagName.replace(/^v/i, ""),
-    tagName,
-    title: String(release?.name ?? tagName).trim() || tagName,
-    changelog: String(release?.body ?? "").trim(),
-    apkUrl: pickApkAssetUrl(release?.assets, releaseUrl),
-    releaseUrl,
-  };
-
-  releaseCache.data = parsed;
-  releaseCache.cachedAt = now;
-
-  return sendJson(res, 200, parsed, {
-    "Cache-Control": "public, max-age=300",
+  const isNotFound = apiResult.status === 404 && atomResult.status === 404;
+  return sendJson(res, isNotFound ? 404 : 502, {
+    error: isNotFound ? "NO_RELEASE_FOUND" : "UPSTREAM_GITHUB_ERROR",
+    upstreamStatus: apiResult.status,
+    detail: `${apiResult.detail}; fallback: ${atomResult.detail}`,
   });
 }
 
@@ -264,7 +403,7 @@ export function createRequestHandler(
         if (configuredKey && req.headers["x-tg2wa-key"] !== configuredKey) {
           return sendJson(res, 401, { error: "UNAUTHORIZED" });
         }
-        return await handleGetLatestRelease(fetchImpl, releaseCache, nowFn, res);
+        return await handleGetLatestRelease(env, fetchImpl, releaseCache, nowFn, res);
       }
 
       if (!env.TELEGRAM_BOT_TOKEN) {

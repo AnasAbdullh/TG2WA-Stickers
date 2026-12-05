@@ -173,6 +173,9 @@ test("/api/latest-release extracts arm64-v8a APK and caches for 15 minutes", asy
       "https://api.github.com/repos/AnasAbdullh/TG2WA-Stickers/releases/latest"
     );
     assert.equal(init?.headers?.["User-Agent"], "TG2WA-Proxy");
+    assert.equal(init?.headers?.Accept, "application/vnd.github+json");
+    assert.equal(init?.headers?.["X-GitHub-Api-Version"], "2022-11-28");
+    assert.equal(init?.headers?.Authorization, "Bearer gh_test_token");
     return new Response(
       JSON.stringify({
         tag_name: "v1.1.0",
@@ -195,7 +198,7 @@ test("/api/latest-release extracts arm64-v8a APK and caches for 15 minutes", asy
   };
 
   await withServer(
-    { TELEGRAM_BOT_TOKEN: "secret" },
+    { TELEGRAM_BOT_TOKEN: "secret", GITHUB_TOKEN: "gh_test_token" },
     mockFetch,
     async (baseUrl) => {
       const first = await fetch(`${baseUrl}/api/latest-release`);
@@ -260,7 +263,67 @@ test("/api/latest-release falls back cleanly on assets and handles GitHub errors
     async (baseUrl) => {
       const errRes = await fetch(`${baseUrl}/api/latest-release`);
       assert.equal(errRes.status, 404);
-      assert.equal((await errRes.json()).error, "NO_RELEASE_FOUND");
+      const errJson = await errRes.json();
+      assert.equal(errJson.error, "NO_RELEASE_FOUND");
+      assert.equal(errJson.upstreamStatus, 404);
+      assert.ok(typeof errJson.detail === "string" && errJson.detail.length > 0);
     }
+  );
+});
+
+test("/api/latest-release falls back to releases.atom on 403 rate limit and serves stale cache on total failure", async () => {
+  let fakeNow = 1_700_000_000_000;
+  let mode = "atom_fallback";
+
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (mode === "total_fail") {
+      return new Response("Rate limit", { status: 403 });
+    }
+    if (s.includes("api.github.com")) {
+      return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+        status: 403,
+      });
+    }
+    assert.equal(s, "https://github.com/AnasAbdullh/TG2WA-Stickers/releases.atom");
+    return new Response(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/999/v1.1.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/AnasAbdullh/TG2WA-Stickers/releases/tag/v1.1.0"/>
+    <title>TG2WA Stickers v1.1.0</title>
+    <content type="html">&lt;ul&gt;&lt;li&gt;In-app update checker&lt;/li&gt;&lt;li&gt;Smaller APK&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>`,
+      { status: 200, headers: { "Content-Type": "application/atom+xml" } }
+    );
+  };
+
+  await withServer(
+    {},
+    mockFetch,
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/latest-release`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), {
+        version: "1.1.0",
+        tagName: "v1.1.0",
+        title: "TG2WA Stickers v1.1.0",
+        changelog: "- In-app update checker\n- Smaller APK",
+        apkUrl:
+          "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/download/v1.1.0/app-arm64-v8a-release.apk",
+        releaseUrl: "https://github.com/AnasAbdullh/TG2WA-Stickers/releases/tag/v1.1.0",
+      });
+
+      // Expire 15-minute cache and fail both upstreams -> serves stale cached data
+      fakeNow += 16 * 60 * 1000;
+      mode = "total_fail";
+      const stale = await fetch(`${baseUrl}/api/latest-release`);
+      assert.equal(stale.status, 200);
+      assert.equal(stale.headers.get("x-tg2wa-stale"), "1");
+      assert.equal((await stale.json()).tagName, "v1.1.0");
+    },
+    () => fakeNow
   );
 });
