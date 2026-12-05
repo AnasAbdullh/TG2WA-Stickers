@@ -27,3 +27,17 @@ data class ProxyErrorDto(
     val error: String,
     val message: String? = null
 )
+
+@Serializable
+data class TelegramApiEnvelope<T>(
+    val ok: Boolean = false,
+    val result: T? = null,
+    @SerialName("error_code") val errorCode: Int? = null,
+    val description: String? = null
+)
+
+@Serializable
+data class TelegramGetFileResult(
+    @SerialName("file_id") val fileId: String = "",
+    @SerialName("file_path") val filePath: String? = null
+)

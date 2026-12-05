@@ -206,4 +206,99 @@ class ProxyApiClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `routing uses direct Telegram Bot API when customBotToken is non-blank and proxy when blank`() = runTest {
+        val proxyUrl = ProxyApiClient.buildPackRequestUrl(
+            baseUrl = "https://tg2wa-proxy.onrender.com",
+            packName = "MyPack",
+            botToken = ""
+        )
+        assertEquals("https://tg2wa-proxy.onrender.com/api/pack?name=MyPack", proxyUrl.toString())
+
+        val directUrl = ProxyApiClient.buildPackRequestUrl(
+            baseUrl = "https://tg2wa-proxy.onrender.com",
+            packName = "MyPack",
+            botToken = "12345:ABC_TOKEN"
+        )
+        assertEquals(
+            "https://api.telegram.org/bot12345:ABC_TOKEN/getStickerSet?name=MyPack",
+            directUrl.toString()
+        )
+        assertEquals(
+            "https://api.telegram.org/bot12345:ABC_TOKEN/getFile?file_id=FILE_1",
+            ProxyApiClient.buildGetFileRequestUrl("12345:ABC_TOKEN", "FILE_1").toString()
+        )
+        assertEquals(
+            "https://api.telegram.org/file/bot12345:ABC_TOKEN/stickers/s0.webp",
+            ProxyApiClient.buildDirectFileDownloadUrl("12345:ABC_TOKEN", "stickers/s0.webp").toString()
+        )
+
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "ok": true,
+                      "result": {
+                        "name": "DirectPack",
+                        "title": "Direct Title",
+                        "sticker_type": "regular",
+                        "stickers": [
+                          {
+                            "file_id": "CAAC_DIRECT_1",
+                            "file_unique_id": "u1",
+                            "emoji": "🚀",
+                            "is_animated": false,
+                            "is_video": false,
+                            "width": 512,
+                            "height": 512
+                          }
+                        ]
+                      }
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"result":{"file_id":"CAAC_DIRECT_1","file_path":"stickers/s0.webp"}}""")
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("direct_webp_bytes"))
+        server.start()
+        try {
+            val client = ProxyApiClient(
+                clientKey = "should_not_be_sent_to_telegram",
+                telegramApiOrigin = server.url("/").toString()
+            )
+            val pack = client.fetchStickerSet(
+                packName = "DirectPack",
+                baseUrl = "https://unused-proxy.example",
+                botToken = "999:CUSTOM_TOK"
+            )
+            assertEquals("DirectPack", pack.name)
+            assertEquals("Direct Title", pack.title)
+            assertEquals("🚀", pack.stickers.single().emoji)
+
+            val req1 = server.takeRequest()
+            assertEquals("/bot999:CUSTOM_TOK/getStickerSet?name=DirectPack", req1.path)
+            assertNull(req1.getHeader("X-TG2WA-Key"))
+
+            val out = File(tempFolder.root, "direct.webp")
+            client.downloadStickerFile(
+                fileId = "CAAC_DIRECT_1",
+                destFile = out,
+                baseUrl = "https://unused-proxy.example",
+                botToken = "999:CUSTOM_TOK"
+            )
+            assertEquals("direct_webp_bytes", out.readText())
+            assertEquals("/bot999:CUSTOM_TOK/getFile?file_id=CAAC_DIRECT_1", server.takeRequest().path)
+            assertEquals("/file/bot999:CUSTOM_TOK/stickers/s0.webp", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

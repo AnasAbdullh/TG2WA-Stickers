@@ -26,6 +26,8 @@ import com.tg2wa.stickers.ui.detail.PackDetailViewModel
 import com.tg2wa.stickers.ui.home.HomeScreen
 import com.tg2wa.stickers.ui.home.HomeViewModel
 import com.tg2wa.stickers.ui.theme.TG2WATheme
+import com.tg2wa.stickers.util.IncomingShareAction
+import com.tg2wa.stickers.util.ShareIntentParser
 
 class MainActivity : ComponentActivity() {
 
@@ -62,28 +64,31 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        val rawInput = when (intent.action) {
-            Intent.ACTION_SEND -> {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-                intent.removeExtra(Intent.EXTRA_TEXT)
-                text
-            }
-            Intent.ACTION_VIEW -> {
-                val dataStr = intent.dataString?.trim()
-                intent.data = null
-                dataStr
-            }
-            else -> null
-        } ?: return
+        val action = ShareIntentParser.parse(intent)
+        clearConsumedIntent(intent)
 
-        if (rawInput.isEmpty()) return
-        val packName = ProxyApiClient.parsePackName(rawInput)
-        if (packName == null) {
-            homeViewModel.showFeedback(getString(R.string.invalid_pack_input))
-            return
+        when (action) {
+            IncomingShareAction.None -> return
+            is IncomingShareAction.InvalidTelegramLink -> {
+                homeViewModel.showFeedback(getString(R.string.invalid_pack_input))
+            }
+            is IncomingShareAction.TelegramPack -> {
+                requestNotificationPermissionIfNeeded()
+                homeViewModel.startImport(action.packName, fromExternalIntent = true)
+            }
+            is IncomingShareAction.LocalMedia -> {
+                requestNotificationPermissionIfNeeded()
+                homeViewModel.startLocalMediaImport(action.uris, fromExternalIntent = true)
+            }
         }
-        requestNotificationPermissionIfNeeded()
-        homeViewModel.startImport(packName, fromExternalIntent = true)
+    }
+
+    private fun clearConsumedIntent(intent: Intent) {
+        intent.action = null
+        intent.data = null
+        intent.clipData = null
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

@@ -4,6 +4,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,19 +34,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +60,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,10 +69,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -77,13 +89,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
+import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
 import com.tg2wa.stickers.ui.common.UpdateAvailableDialog
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
 import com.tg2wa.stickers.ui.progress.ConversionProgressSheet
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -96,25 +113,85 @@ fun HomeScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val proxyBaseUrl by viewModel.proxyBaseUrl.collectAsStateWithLifecycle()
+    val customBotToken by viewModel.customBotToken.collectAsStateWithLifecycle()
+    val autoCrashReportingEnabled by viewModel.autoCrashReportingEnabled.collectAsStateWithLifecycle()
+    val isSendingIssueReport by viewModel.isSendingIssueReport.collectAsStateWithLifecycle()
     val packs by viewModel.packs.collectAsStateWithLifecycle()
+    val filteredPackGroups by viewModel.filteredPackGroups.collectAsStateWithLifecycle()
     val conversionProgress by viewModel.conversionProgress.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val isCheckingForUpdates by viewModel.isCheckingForUpdates.collectAsStateWithLifecycle()
+    val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    var packPendingDelete by remember { mutableStateOf<StickerPack?>(null) }
-    var showProxyDialog by remember { mutableStateOf(false) }
+    var groupPendingDelete by remember { mutableStateOf<PackGroupUiModel?>(null) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showReportIssueDialog by remember { mutableStateOf(false) }
+    var isSearchActive by rememberSaveable { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    BackHandler(enabled = isSearchActive) {
+        viewModel.clearSearch()
+        isSearchActive = false
+    }
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            searchFocusRequester.requestFocus()
+        }
+    }
+
+    val localMediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onRequestNotificationPermission()
+            viewModel.startLocalMediaImport(uris)
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(uri)
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreBackupFromUri(uri)
+        }
+    }
 
     LaunchedEffect(availableUpdate) {
         if (availableUpdate != null) {
-            showProxyDialog = false
+            showSettingsSheet = false
+        }
+    }
+
+    LaunchedEffect(conversionProgress.stage, conversionProgress.openDetailImmediately, conversionProgress.createdPackIdentifiers) {
+        if (conversionProgress.stage == ConversionStage.COMPLETED &&
+            conversionProgress.openDetailImmediately &&
+            conversionProgress.createdPackIdentifiers.isNotEmpty()
+        ) {
+            val targetId = conversionProgress.createdPackIdentifiers.first()
+            val warn = conversionProgress.warningMessage
+            viewModel.dismissProgressSheet()
+            if (!warn.isNullOrBlank()) {
+                viewModel.showFeedback(warn)
+            }
+            onOpenPackDetail(targetId)
         }
     }
 
     val exportController = rememberWhatsAppExportController(
-        onAdded = {
+        onAdded = { _, _ ->
             viewModel.refreshWhitelistStatus()
             viewModel.showFeedback(context.getString(R.string.whatsapp_added_toast))
         },
@@ -145,18 +222,77 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (isSearchActive) {
+                        IconButton(
+                            onClick = {
+                                viewModel.clearSearch()
+                                isSearchActive = false
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                    }
+                },
                 title = {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (isSearchActive) {
+                        TextField(
+                            value = searchQuery,
+                            onValueChange = viewModel::onSearchQueryChanged,
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.search_packs_placeholder),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 },
                 actions = {
-                    IconButton(onClick = { showProxyDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = stringResource(R.string.settings_content_desc)
-                        )
+                    if (isSearchActive) {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.clearSearch() }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.action_clear)
+                                )
+                            }
+                        }
+                    } else {
+                        if (packs.isNotEmpty()) {
+                            IconButton(onClick = { isSearchActive = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = stringResource(R.string.search_packs_content_desc)
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showSettingsSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = stringResource(R.string.settings_content_desc)
+                            )
+                        }
                     }
                 }
             )
@@ -173,10 +309,10 @@ fun HomeScreen(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = 12.dp,
+                top = 8.dp,
                 bottom = 24.dp + navBottomPadding
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item(key = "import_card") {
                 ImportInputCard(
@@ -198,20 +334,33 @@ fun HomeScreen(
                 )
             }
 
-            item(key = "packs_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            item(key = "create_from_local_btn") {
+                OutlinedButton(
+                    onClick = {
+                        localMediaPickerLauncher.launch(
+                            arrayOf("image/*", "video/webm", "video/mp4")
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = stringResource(R.string.converted_packs_header, packs.size),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
+                    Icon(
+                        imageVector = Icons.Default.PhotoLibrary,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_create_from_local))
                 }
+            }
+
+            item(key = "packs_header") {
+                Text(
+                    text = stringResource(R.string.converted_packs_header, filteredPackGroups.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                )
             }
 
             if (packs.isEmpty()) {
@@ -225,9 +374,9 @@ fun HomeScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(24.dp),
+                                .padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = stringResource(R.string.empty_state_title),
@@ -242,14 +391,58 @@ fun HomeScreen(
                         }
                     }
                 }
+            } else if (filteredPackGroups.isEmpty()) {
+                item(key = "search_empty_state") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.search_empty_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.search_empty_subtitle),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             } else {
-                items(packs, key = { it.identifier }) { pack ->
-                    StickerPackCard(
-                        pack = pack,
-                        onClick = { onOpenPackDetail(pack.identifier) },
-                        onExportClick = { exportController.launchExport(pack) },
-                        onDeleteClick = { packPendingDelete = pack }
-                    )
+                items(filteredPackGroups, key = { it.groupKey }) { group ->
+                    if (!group.isMultiPart) {
+                        val pack = group.primaryPart
+                        StickerPackCard(
+                            pack = pack,
+                            onClick = { onOpenPackDetail(pack.identifier) },
+                            onExportClick = {
+                                val selectedStickers = pack.stickers.filter { it.isSelected }
+                                if (!StickerSelectionHelper.isExportAllowed(selectedStickers.size)) {
+                                    viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
+                                } else {
+                                    exportController.launchExport(pack.copy(stickers = selectedStickers))
+                                }
+                            },
+                            onDeleteClick = { groupPendingDelete = group }
+                        )
+                    } else {
+                        StickerPackFolderCard(
+                            group = group,
+                            onOpenClick = { onOpenPackDetail(group.targetDetailPackId) },
+                            onDeleteClick = { groupPendingDelete = group }
+                        )
+                    }
                 }
             }
         }
@@ -265,93 +458,97 @@ fun HomeScreen(
         }
     )
 
-    packPendingDelete?.let { target ->
+    groupPendingDelete?.let { target ->
         AlertDialog(
-            onDismissRequest = { packPendingDelete = null },
-            title = { Text(stringResource(R.string.delete_dialog_title)) },
+            onDismissRequest = { groupPendingDelete = null },
+            title = {
+                Text(
+                    if (target.isMultiPart) {
+                        stringResource(R.string.delete_group_dialog_title, target.parts.size)
+                    } else {
+                        stringResource(R.string.delete_dialog_title)
+                    }
+                )
+            },
             text = {
-                Text(stringResource(R.string.delete_dialog_message, target.name))
+                Text(
+                    if (target.isMultiPart) {
+                        stringResource(
+                            R.string.delete_group_dialog_message,
+                            target.baseTitle,
+                            target.parts.size
+                        )
+                    } else {
+                        stringResource(R.string.delete_dialog_message, target.primaryPart.name)
+                    }
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.deletePack(target.identifier)
-                        packPendingDelete = null
+                        if (target.isMultiPart) {
+                            viewModel.deletePackGroup(target.groupKey)
+                        } else {
+                            viewModel.deletePack(target.primaryPart.identifier)
+                        }
+                        groupPendingDelete = null
                     }
                 ) {
                     Text(stringResource(R.string.action_delete))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { packPendingDelete = null }) {
+                TextButton(onClick = { groupPendingDelete = null }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
         )
     }
 
-    if (showProxyDialog) {
-        var draftUrl by remember(proxyBaseUrl) { mutableStateOf(proxyBaseUrl) }
-        AlertDialog(
-            onDismissRequest = { showProxyDialog = false },
-            title = { Text(stringResource(R.string.proxy_dialog_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.proxy_dialog_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = draftUrl,
-                        onValueChange = { draftUrl = it },
-                        label = { Text(stringResource(R.string.proxy_dialog_label)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
-                    Text(
-                        text = stringResource(
-                            R.string.update_current_version,
-                            BuildConfig.VERSION_NAME
-                        ),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = { viewModel.checkForUpdatesManually() },
-                        enabled = !isCheckingForUpdates,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (isCheckingForUpdates) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.update_checking))
-                        } else {
-                            Text(stringResource(R.string.update_check_button))
-                        }
+    if (showSettingsSheet) {
+        SettingsBottomSheet(
+            proxyBaseUrl = proxyBaseUrl,
+            customBotToken = customBotToken,
+            autoCrashReportingEnabled = autoCrashReportingEnabled,
+            hasPacksToExport = packs.isNotEmpty(),
+            isCheckingForUpdates = isCheckingForUpdates,
+            isBackupBusy = isBackupBusy,
+            onCheckForUpdates = { viewModel.checkForUpdatesManually() },
+            onExportBackupClick = {
+                val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                exportBackupLauncher.launch("TG2WA-Backup-$dateStamp.zip")
+            },
+            onRestoreBackupClick = {
+                restoreBackupLauncher.launch(
+                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+                )
+            },
+            onAutoCrashReportingChange = { enabled ->
+                viewModel.setAutoCrashReportingEnabled(enabled)
+            },
+            onReportIssueClick = {
+                showSettingsSheet = false
+                showReportIssueDialog = true
+            },
+            onResetProxyUrl = { viewModel.resetProxyBaseUrl() },
+            onSaveAdvanced = { url, token -> viewModel.updateProxyAndToken(url, token) },
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showReportIssueDialog) {
+        ReportIssueDialog(
+            isSending = isSendingIssueReport,
+            onSubmit = { note, onFailed ->
+                viewModel.submitIssueReport(note) { success, errMsg ->
+                    if (success) {
+                        showReportIssueDialog = false
+                    } else {
+                        onFailed(errMsg)
                     }
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (viewModel.updateProxyBaseUrl(draftUrl)) {
-                            showProxyDialog = false
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.action_save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showProxyDialog = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
+            onDismiss = { showReportIssueDialog = false }
         )
     }
 
@@ -399,8 +596,8 @@ private fun ImportInputCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = stringResource(R.string.import_card_title),
@@ -422,28 +619,30 @@ private fun ImportInputCard(
             ) {
                 OutlinedButton(
                     onClick = onPasteClick,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentPaste,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_paste))
+                    Text(stringResource(R.string.action_paste), maxLines = 1)
                 }
                 Button(
                     onClick = onImportClick,
                     enabled = inputText.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_import))
+                    Text(stringResource(R.string.action_import), maxLines = 1)
                 }
             }
         }
@@ -462,113 +661,320 @@ private fun StickerPackCard(
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                contentAlignment = Alignment.Center
             ) {
+                AsyncImage(
+                    model = File(pack.trayImagePath),
+                    contentDescription = pack.name,
+                    modifier = Modifier.size(44.dp),
+                    contentScale = ContentScale.Fit
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = pack.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (pack.animatedStickerPack) R.string.pack_meta_animated else R.string.pack_meta_static,
+                            pack.displayStickerCount
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+
+                    if (pack.isAddedToWhatsApp) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.added_compact),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (pack.isAddedToWhatsApp) {
+                    FilledTonalButton(
+                        onClick = onExportClick,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_update_short),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onExportClick,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_add_short),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDeleteClick,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = stringResource(R.string.delete_pack_content_desc),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StickerPackFolderCard(
+    group: PackGroupUiModel,
+    onOpenClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(56.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .offset(x = 3.dp, y = (-3).dp)
+                ) {}
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(50.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
-                        model = File(pack.trayImagePath),
-                        contentDescription = pack.name,
-                        modifier = Modifier.size(48.dp),
+                        model = File(group.primaryPart.trayImagePath),
+                        contentDescription = group.baseTitle,
+                        modifier = Modifier.size(42.dp),
                         contentScale = ContentScale.Fit
                     )
                 }
-
-                Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
                     Text(
-                        text = pack.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = stringResource(R.string.pack_parts_badge, group.parts.size),
+                        style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = stringResource(R.string.stickers_count_publisher, pack.stickers.size, pack.publisher),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(
-                            color = if (pack.animatedStickerPack) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.primaryContainer
-                            },
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (pack.animatedStickerPack) R.string.badge_animated else R.string.badge_static
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                        if (pack.isAddedToWhatsApp) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.added_to_whatsapp),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                IconButton(onClick = onDeleteClick) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = stringResource(R.string.delete_pack_content_desc),
-                        tint = MaterialTheme.colorScheme.error
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (pack.isAddedToWhatsApp) {
-                    AssistChip(
-                        onClick = onExportClick,
-                        label = { Text(stringResource(R.string.action_update_in_whatsapp)) }
+                Text(
+                    text = group.baseTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                val typeLabel = when {
+                    group.hasAnimated && group.hasStatic -> stringResource(R.string.pack_type_mixed)
+                    group.hasAnimated -> stringResource(R.string.pack_type_animated)
+                    else -> stringResource(R.string.pack_type_static)
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.pack_group_meta,
+                            group.totalSelectedStickers,
+                            group.parts.size,
+                            typeLabel
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                } else {
-                    Button(onClick = onExportClick) {
-                        Text(stringResource(R.string.action_add_to_whatsapp))
+
+                    if (group.allAdded) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.added_compact),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    } else if (group.addedCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.pack_group_progress_added,
+                                    group.addedCount,
+                                    group.parts.size
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (group.allAdded) {
+                    FilledTonalButton(
+                        onClick = onOpenClick,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_open_short),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    val nextStepNumber = (group.addedCount + 1).coerceAtMost(group.parts.size)
+                    Button(
+                        onClick = onOpenClick,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.action_add_part_short,
+                                nextStepNumber,
+                                group.parts.size
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onDeleteClick,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = stringResource(R.string.delete_group_content_desc),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }

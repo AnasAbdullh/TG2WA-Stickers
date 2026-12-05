@@ -13,7 +13,11 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.TG2WAApplication
+import com.tg2wa.stickers.domain.converter.LocalMediaClassifier
+import com.tg2wa.stickers.domain.converter.LocalMediaInput
+import com.tg2wa.stickers.domain.converter.LocalMediaKind
 import com.tg2wa.stickers.domain.model.ConversionStage
+import com.tg2wa.stickers.reporting.CrashReportManager
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.UUID
@@ -24,6 +28,11 @@ class PackConversionWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        val importMode = inputData.getString(KEY_IMPORT_MODE) ?: MODE_TELEGRAM
+        if (importMode == MODE_LOCAL) {
+            return runLocalImportWork()
+        }
+
         val rawInput = inputData.getString(KEY_PACK_INPUT)?.trim().orEmpty()
         if (rawInput.isEmpty()) {
             return Result.failure(workDataOf(KEY_ERROR to applicationContext.getString(R.string.invalid_pack_input)))
@@ -33,6 +42,8 @@ class PackConversionWorker(
         val repository = app.container.repository
         val baseUrl = inputData.getString(KEY_PROXY_URL)?.trim().takeUnless { it.isNullOrEmpty() }
             ?: app.container.proxySettings.getProxyBaseUrl()
+        val botToken = app.container.proxySettings.getCustomBotToken()
+        CrashReportManager.recordDiagnostic("Worker start (mode=TELEGRAM)")
 
         ensureNotificationChannel()
         val notificationId = NOTIFICATION_ID_BASE + (id.hashCode() and 0x0FFF)
@@ -63,7 +74,7 @@ class PackConversionWorker(
                 message = applicationContext.getString(R.string.worker_fetching_info)
             )
 
-            val packDto = repository.fetchTelegramPack(rawInput, baseUrl)
+            val packDto = repository.fetchTelegramPack(rawInput, baseUrl, botToken)
             val totalStickers = packDto.stickers.size
             if (totalStickers == 0) {
                 return Result.failure(
@@ -75,6 +86,7 @@ class PackConversionWorker(
                 packDto = packDto,
                 baseUrl = baseUrl,
                 tempDir = tempDir,
+                botToken = botToken,
                 onDownloadProgress = { done, total ->
                     updateProgress(
                         notificationId = notificationId,
@@ -113,9 +125,11 @@ class PackConversionWorker(
             val ids = Array<String?>(output.packs.size) { index ->
                 output.packs[index].pack.identifier
             }
+            CrashReportManager.recordDiagnostic("Worker complete (mode=TELEGRAM, parts=${output.packs.size})")
             Result.success(
                 Data.Builder()
                     .putString(KEY_STAGE, ConversionStage.COMPLETED.name)
+                    .putString(KEY_IMPORT_MODE, MODE_TELEGRAM)
                     .putString(KEY_PACK_NAME, packDto.name)
                     .putString(KEY_PACK_TITLE, packDto.title)
                     .putStringArray(KEY_CREATED_PACK_IDS, ids)
@@ -127,6 +141,8 @@ class PackConversionWorker(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            CrashReportManager.recordDiagnostic("Worker failed (mode=TELEGRAM, error=${t.javaClass.simpleName})")
+            app.container.crashReportManager.reportHandledError("PackConversionWorker.TELEGRAM", t)
             Result.failure(
                 workDataOf(
                     KEY_STAGE to ConversionStage.FAILED.name,
@@ -136,6 +152,116 @@ class PackConversionWorker(
         } finally {
             // Always remove temporary downloaded & frame files in cacheDir
             tempDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun runLocalImportWork(): Result {
+        val localDirPath = inputData.getString(KEY_LOCAL_INPUT_DIR)?.trim().orEmpty()
+        val sourceKey = inputData.getString(KEY_PACK_INPUT)?.trim().orEmpty()
+            .ifEmpty { "custom_${System.currentTimeMillis()}" }
+        val packTitle = inputData.getString(KEY_PACK_TITLE)?.trim().orEmpty()
+            .ifEmpty { applicationContext.getString(R.string.local_pack_default_title) }
+
+        val localDir = File(localDirPath)
+        if (localDirPath.isEmpty() || !localDir.exists() || !localDir.isDirectory) {
+            return Result.failure(
+                workDataOf(
+                    KEY_STAGE to ConversionStage.FAILED.name,
+                    KEY_ERROR to applicationContext.getString(R.string.local_no_supported_files)
+                )
+            )
+        }
+
+        val app = applicationContext as TG2WAApplication
+        val repository = app.container.repository
+        ensureNotificationChannel()
+        val notificationId = NOTIFICATION_ID_BASE + (id.hashCode() and 0x0FFF)
+        cleanupStaleTempDirs()
+
+        return try {
+            val files = localDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
+            val inputs = files.mapNotNull { file ->
+                val kind = LocalMediaClassifier.classify(file)
+                if (kind == LocalMediaKind.UNSUPPORTED) null else LocalMediaInput(file, kind)
+            }
+            if (inputs.isEmpty()) {
+                return Result.failure(
+                    workDataOf(
+                        KEY_STAGE to ConversionStage.FAILED.name,
+                        KEY_ERROR to applicationContext.getString(R.string.local_no_supported_files)
+                    )
+                )
+            }
+
+            val totalFiles = inputs.size
+            CrashReportManager.recordDiagnostic("Worker start (mode=LOCAL, files=$totalFiles)")
+            updateProgress(
+                notificationId = notificationId,
+                stage = ConversionStage.CONVERTING,
+                packName = sourceKey,
+                packTitle = packTitle,
+                current = 0,
+                total = totalFiles,
+                message = applicationContext.getString(R.string.worker_converting, 0, totalFiles)
+            )
+
+            val output = repository.importAndConvertLocalFiles(
+                sourceKey = sourceKey,
+                packTitle = packTitle,
+                localInputs = inputs,
+                onConvertProgress = { done, total ->
+                    updateProgress(
+                        notificationId = notificationId,
+                        stage = ConversionStage.CONVERTING,
+                        packName = sourceKey,
+                        packTitle = packTitle,
+                        current = done,
+                        total = total,
+                        message = applicationContext.getString(R.string.worker_converting, done, total)
+                    )
+                },
+                onValidating = {
+                    updateProgress(
+                        notificationId = notificationId,
+                        stage = ConversionStage.VALIDATING,
+                        packName = sourceKey,
+                        packTitle = packTitle,
+                        current = totalFiles,
+                        total = totalFiles,
+                        message = applicationContext.getString(R.string.worker_validating)
+                    )
+                }
+            )
+
+            val ids = Array<String?>(output.packs.size) { index ->
+                output.packs[index].pack.identifier
+            }
+            CrashReportManager.recordDiagnostic("Worker complete (mode=LOCAL, parts=${output.packs.size})")
+            Result.success(
+                Data.Builder()
+                    .putString(KEY_STAGE, ConversionStage.COMPLETED.name)
+                    .putString(KEY_IMPORT_MODE, MODE_LOCAL)
+                    .putString(KEY_PACK_NAME, sourceKey)
+                    .putString(KEY_PACK_TITLE, packTitle)
+                    .putStringArray(KEY_CREATED_PACK_IDS, ids)
+                    .apply {
+                        output.warningMessage?.let { putString(KEY_WARNING, it) }
+                    }
+                    .build()
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            CrashReportManager.recordDiagnostic("Worker failed (mode=LOCAL, error=${t.javaClass.simpleName})")
+            app.container.crashReportManager.reportHandledError("PackConversionWorker.LOCAL", t)
+            Result.failure(
+                workDataOf(
+                    KEY_STAGE to ConversionStage.FAILED.name,
+                    KEY_ERROR to (t.message ?: applicationContext.getString(R.string.worker_conversion_failed))
+                )
+            )
+        } finally {
+            localDir.deleteRecursively()
         }
     }
 
@@ -197,7 +323,9 @@ class PackConversionWorker(
     private fun cleanupStaleTempDirs() {
         val cutoff = System.currentTimeMillis() - 6 * 3600_000L
         applicationContext.cacheDir.listFiles()?.forEach { child ->
-            if (child.isDirectory && child.name.startsWith("tg_import_") && child.lastModified() < cutoff) {
+            val isStaleTemp = child.isDirectory &&
+                (child.name.startsWith("tg_import_") || child.name.startsWith("local_import_"))
+            if (isStaleTemp && child.lastModified() < cutoff) {
                 child.deleteRecursively()
             }
         }
@@ -234,6 +362,10 @@ class PackConversionWorker(
 
         const val KEY_PACK_INPUT = "pack_input"
         const val KEY_PROXY_URL = "proxy_url"
+        const val KEY_IMPORT_MODE = "import_mode"
+        const val KEY_LOCAL_INPUT_DIR = "local_input_dir"
+        const val MODE_TELEGRAM = "telegram"
+        const val MODE_LOCAL = "local"
         const val KEY_STAGE = "stage"
         const val KEY_PACK_NAME = "pack_name"
         const val KEY_PACK_TITLE = "pack_title"

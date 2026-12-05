@@ -1,6 +1,12 @@
 package com.tg2wa.stickers.ui.detail
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -22,18 +29,25 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -43,6 +57,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,9 +67,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -69,7 +86,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.domain.splitter.PackGroupHelper
+import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
+import com.tg2wa.stickers.ui.common.WhatsAppExportController
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -105,16 +127,106 @@ fun PackDetailScreen(
         mutableStateOf(currentPack?.publisher.orEmpty())
     }
 
+    var showTrayOptionsSheet by remember { mutableStateOf(false) }
+    var showPickFromPackDialog by remember { mutableStateOf(false) }
+    var isSequentialAdding by remember { mutableStateOf(false) }
+    var sequentialJob by remember { mutableStateOf<Job?>(null) }
+    var locallyAddedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var preferredTargetPackage by remember { mutableStateOf<String?>(null) }
+
+    val currentRelatedPacks by rememberUpdatedState(relatedPacks)
+    val currentSequentialAdding by rememberUpdatedState(isSequentialAdding)
+    val currentSelectedTabIndex by rememberUpdatedState(selectedTabIndex)
+    val exportControllerRef = remember { arrayOfNulls<WhatsAppExportController>(1) }
+
+    val galleryTrayLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val pack = currentPack ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            viewModel.setTrayIconFromUri(pack, uri)
+        }
+    }
+
     val exportController = rememberWhatsAppExportController(
-        onAdded = { exportedPack ->
-            viewModel.refreshWhitelistStatus()
-            viewModel.showFeedback(context.getString(R.string.whatsapp_added_named_toast, exportedPack.name))
+        onAdded = { exportedPack, chosenTargetPackage ->
+            viewModel.markPackAddedOptimistically(exportedPack.identifier)
+            if (chosenTargetPackage != null) {
+                preferredTargetPackage = chosenTargetPackage
+            }
+            val updatedAdded = locallyAddedIds + exportedPack.identifier
+            locallyAddedIds = updatedAdded
+
+            val step = SequentialAddCoordinator.resolveNextStep(
+                parts = currentRelatedPacks,
+                currentIdentifier = exportedPack.identifier,
+                verifiedAdded = true,
+                sequentialActive = currentSequentialAdding,
+                locallyAddedIds = updatedAdded
+            )
+            when (step) {
+                is SequentialNextStep.AdvanceToNext -> {
+                    sequentialJob?.cancel()
+                    sequentialJob = scope.launch {
+                        selectedTabIndex = step.nextPartIndex
+                        val nextSelected = step.nextPack.stickers.filter { it.isSelected }
+                        if (!StickerSelectionHelper.isExportAllowed(nextSelected.size)) {
+                            isSequentialAdding = false
+                            viewModel.showFeedback(
+                                context.getString(R.string.sequential_part_below_min, step.nextPartNumber)
+                            )
+                            return@launch
+                        }
+                        viewModel.showFeedback(
+                            context.getString(
+                                R.string.sequential_part_advancing,
+                                step.addedPartNumber,
+                                step.nextPartNumber,
+                                step.totalParts
+                            )
+                        )
+                        delay(450)
+                        if (!currentSequentialAdding) return@launch
+                        exportControllerRef[0]?.launchExport(
+                            step.nextPack.copy(stickers = nextSelected),
+                            preferredTargetPackage = preferredTargetPackage
+                        )
+                    }
+                }
+                is SequentialNextStep.AllCompleted -> {
+                    isSequentialAdding = false
+                    viewModel.showFeedback(
+                        context.getString(R.string.sequential_all_added, step.totalParts)
+                    )
+                }
+                SequentialNextStep.SingleAdded -> {
+                    isSequentialAdding = false
+                    viewModel.showFeedback(
+                        context.getString(R.string.whatsapp_added_named_toast, exportedPack.name)
+                    )
+                }
+                SequentialNextStep.StoppedOrCancelled -> {
+                    isSequentialAdding = false
+                }
+            }
         },
-        onCancelled = { viewModel.refreshWhitelistStatus() },
+        onCancelled = {
+            sequentialJob?.cancel()
+            if (currentSequentialAdding) {
+                isSequentialAdding = false
+                viewModel.showFeedback(
+                    context.getString(R.string.sequential_stopped_cancelled, currentSelectedTabIndex + 1)
+                )
+            }
+            viewModel.refreshWhitelistStatus()
+        },
         onWhatsAppNotInstalled = {
+            sequentialJob?.cancel()
+            isSequentialAdding = false
             viewModel.showFeedback(context.getString(R.string.whatsapp_not_installed))
         }
     )
+    exportControllerRef[0] = exportController
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -131,6 +243,9 @@ fun PackDetailScreen(
         snackbarHostState.showSnackbar(msg)
         viewModel.clearFeedback()
     }
+
+    val selectedCount = currentPack?.stickers?.count { it.isSelected } ?: 0
+    val exportEnabled = StickerSelectionHelper.isExportAllowed(selectedCount)
 
     Scaffold(
         topBar = {
@@ -155,63 +270,187 @@ fun PackDetailScreen(
         bottomBar = {
             if (currentPack != null) {
                 Surface(tonalElevation = 3.dp) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.stickers_count_only, currentPack.stickers.size),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = stringResource(
-                                    if (currentPack.animatedStickerPack) {
-                                        R.string.badge_animated_webp
-                                    } else {
-                                        R.string.badge_static_webp
-                                    }
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val cleanName = draftName.trim().ifEmpty { currentPack.name }
-                                    val cleanPublisher = draftPublisher.trim().ifEmpty { currentPack.publisher }
-                                    if (cleanName != currentPack.name || cleanPublisher != currentPack.publisher) {
-                                        viewModel.updateMetadataAndAwait(
-                                            currentPack.identifier,
-                                            cleanName,
-                                            cleanPublisher
-                                        )
-                                    }
-                                    val exportPack = currentPack.copy(
-                                        name = cleanName,
-                                        publisher = cleanPublisher
+                        if (isSequentialAdding && relatedPacks.size > 1) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.sequential_banner_status,
+                                            selectedTabIndex + 1,
+                                            relatedPacks.size
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
                                     )
-                                    exportController.launchExport(exportPack)
+                                    TextButton(
+                                        onClick = {
+                                            sequentialJob?.cancel()
+                                            isSequentialAdding = false
+                                        }
+                                    ) {
+                                        Text(stringResource(R.string.action_stop))
+                                    }
                                 }
                             }
+                        }
+
+                        if (selectedCount < StickerSelectionHelper.MIN_SELECTED) {
+                            Text(
+                                text = stringResource(R.string.min_stickers_selection_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        val remainingUnaddedCount = relatedPacks.count { !it.isAddedToWhatsApp }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (currentPack.isAddedToWhatsApp) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.stickers_count_only, selectedCount),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.action_update_in_whatsapp))
-                            } else {
-                                Text(stringResource(R.string.action_add_to_whatsapp))
+                                Text(
+                                    text = stringResource(
+                                        if (currentPack.animatedStickerPack) {
+                                            R.string.badge_animated_webp
+                                        } else {
+                                            R.string.badge_static_webp
+                                        }
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (relatedPacks.size > 1 && remainingUnaddedCount >= 2 && !isSequentialAdding) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val cleanName = draftName.trim().ifEmpty { currentPack.name }
+                                            val cleanPublisher = draftPublisher.trim().ifEmpty { currentPack.publisher }
+                                            if (cleanName != currentPack.name || cleanPublisher != currentPack.publisher) {
+                                                viewModel.updateMetadataAndAwait(
+                                                    currentPack.identifier,
+                                                    cleanName,
+                                                    cleanPublisher
+                                                )
+                                            }
+                                            val firstUnaddedIdx = relatedPacks.indexOfFirst { !it.isAddedToWhatsApp }
+                                            if (firstUnaddedIdx < 0) return@launch
+                                            selectedTabIndex = firstUnaddedIdx
+                                            val targetPack = relatedPacks[firstUnaddedIdx]
+                                            val targetStickers = targetPack.stickers.filter { it.isSelected }
+                                            if (!StickerSelectionHelper.isExportAllowed(targetStickers.size)) {
+                                                viewModel.showFeedback(
+                                                    context.getString(
+                                                        R.string.sequential_part_below_min,
+                                                        firstUnaddedIdx + 1
+                                                    )
+                                                )
+                                                return@launch
+                                            }
+                                            val resolvedName = PackGroupHelper.applyBaseTitleToSibling(
+                                                targetPack.name,
+                                                PackGroupHelper.extractBaseTitle(cleanName)
+                                            )
+                                            isSequentialAdding = true
+                                            exportController.launchExport(
+                                                targetPack.copy(
+                                                    name = resolvedName,
+                                                    publisher = cleanPublisher,
+                                                    stickers = targetStickers
+                                                ),
+                                                preferredTargetPackage = preferredTargetPackage
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.action_add_all_remaining,
+                                            remainingUnaddedCount
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            Button(
+                                enabled = exportEnabled,
+                                onClick = {
+                                    scope.launch {
+                                        val cleanName = draftName.trim().ifEmpty { currentPack.name }
+                                        val cleanPublisher = draftPublisher.trim().ifEmpty { currentPack.publisher }
+                                        if (cleanName != currentPack.name || cleanPublisher != currentPack.publisher) {
+                                            viewModel.updateMetadataAndAwait(
+                                                currentPack.identifier,
+                                                cleanName,
+                                                cleanPublisher
+                                            )
+                                        }
+                                        isSequentialAdding =
+                                            relatedPacks.size > 1 && !currentPack.isAddedToWhatsApp
+                                        val exportName = if (relatedPacks.size > 1) {
+                                            PackGroupHelper.applyBaseTitleToSibling(
+                                                currentPack.name,
+                                                PackGroupHelper.extractBaseTitle(cleanName)
+                                            )
+                                        } else {
+                                            cleanName
+                                        }
+                                        val exportPack = currentPack.copy(
+                                            name = exportName,
+                                            publisher = cleanPublisher,
+                                            stickers = currentPack.stickers.filter { it.isSelected }
+                                        )
+                                        exportController.launchExport(
+                                            exportPack,
+                                            preferredTargetPackage = preferredTargetPackage
+                                        )
+                                    }
+                                }
+                            ) {
+                                if (currentPack.isAddedToWhatsApp) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.action_update_in_whatsapp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                } else {
+                                    Text(
+                                        text = stringResource(R.string.action_add_to_whatsapp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -241,18 +480,36 @@ fun PackDetailScreen(
                 .imePadding()
         ) {
             if (relatedPacks.size > 1) {
+                val hasMixedTypes =
+                    relatedPacks.any { it.animatedStickerPack } && relatedPacks.any { !it.animatedStickerPack }
                 SecondaryScrollableTabRow(selectedTabIndex = selectedTabIndex.coerceIn(0, relatedPacks.lastIndex)) {
                     relatedPacks.forEachIndexed { index, part ->
                         Tab(
                             selected = index == selectedTabIndex,
                             onClick = { selectedTabIndex = index },
                             text = {
-                                val label = if (part.animatedStickerPack) {
-                                    stringResource(R.string.tab_part_animated, index + 1)
-                                } else {
-                                    stringResource(R.string.tab_part_static, index + 1)
+                                val label = when {
+                                    hasMixedTypes && part.animatedStickerPack ->
+                                        stringResource(R.string.tab_part_animated, index + 1)
+                                    hasMixedTypes ->
+                                        stringResource(R.string.tab_part_static, index + 1)
+                                    else ->
+                                        stringResource(R.string.pack_tab_part, index + 1)
                                 }
-                                Text(label)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(label, maxLines = 1, softWrap = false)
+                                    if (part.isAddedToWhatsApp) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = stringResource(R.string.added_compact),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                             }
                         )
                     }
@@ -278,20 +535,86 @@ fun PackDetailScreen(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            OutlinedTextField(
-                                value = draftName,
-                                onValueChange = { draftName = it },
-                                label = { Text(stringResource(R.string.label_pack_name)) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = draftPublisher,
-                                onValueChange = { draftPublisher = it },
-                                label = { Text(stringResource(R.string.label_publisher)) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val trayModel = remember(currentPack.trayImagePath, currentPack.imageDataVersion) {
+                                        ImageRequest.Builder(context)
+                                            .data(File(currentPack.trayImagePath))
+                                            .size(192)
+                                            .build()
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .border(
+                                                width = 1.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable { showTrayOptionsSheet = true },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AsyncImage(
+                                            model = trayModel,
+                                            contentDescription = stringResource(R.string.tray_icon_label),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(8.dp),
+                                            contentScale = ContentScale.Fit
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(4.dp)
+                                                .size(22.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(4.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.tray_icon_change_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = draftName,
+                                        onValueChange = { draftName = it },
+                                        label = { Text(stringResource(R.string.label_pack_name)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = draftPublisher,
+                                        onValueChange = { draftPublisher = it },
+                                        label = { Text(stringResource(R.string.label_publisher)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
                             val isDirty = draftName.trim() != currentPack.name ||
                                 draftPublisher.trim() != currentPack.publisher
                             if (isDirty) {
@@ -322,6 +645,35 @@ fun PackDetailScreen(
                     }
                 }
 
+                item(span = { GridItemSpan(4) }, key = "selection_bar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.selected_stickers_count,
+                                selectedCount,
+                                StickerSelectionHelper.MAX_SELECTED
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { viewModel.selectAllUpToLimit(currentPack) }) {
+                                Text(stringResource(R.string.select_all_up_to_30))
+                            }
+                            TextButton(
+                                enabled = selectedCount > 0,
+                                onClick = { viewModel.clearSelection(currentPack) }
+                            ) {
+                                Text(stringResource(R.string.action_clear))
+                            }
+                        }
+                    }
+                }
+
                 items(currentPack.stickers, key = { "${currentPack.identifier}_${it.imageFileName}" }) { sticker ->
                     val imageModel = remember(sticker.filePath) {
                         ImageRequest.Builder(context)
@@ -329,30 +681,156 @@ fun PackDetailScreen(
                             .size(256)
                             .build()
                     }
-                    Box(
+                    val borderStroke = if (sticker.isSelected) {
+                        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                    } else {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        border = borderStroke,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(6.dp),
-                        contentAlignment = Alignment.Center
+                            .clickable {
+                                viewModel.toggleStickerSelection(currentPack, sticker.id)
+                            }
                     ) {
-                        AsyncImage(
-                            model = imageModel,
-                            contentDescription = sticker.emojis.joinToString(" "),
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
-                        )
-                        if (sticker.emojis.isNotEmpty()) {
-                            Text(
-                                text = sticker.emojis.first(),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.align(Alignment.BottomEnd)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AsyncImage(
+                                model = imageModel,
+                                contentDescription = sticker.emojis.joinToString(" "),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(if (sticker.isSelected) 1f else 0.35f),
+                                contentScale = ContentScale.Fit
                             )
+                            if (sticker.emojis.isNotEmpty()) {
+                                Text(
+                                    text = sticker.emojis.first(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .alpha(if (sticker.isSelected) 1f else 0.45f)
+                                )
+                            }
+                            if (sticker.isSelected) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(20.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showTrayOptionsSheet && currentPack != null) {
+        ModalBottomSheet(onDismissRequest = { showTrayOptionsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.tray_picker_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.tray_option_from_pack)) },
+                    leadingContent = {
+                        Icon(imageVector = Icons.Default.GridView, contentDescription = null)
+                    },
+                    modifier = Modifier.clickable {
+                        showTrayOptionsSheet = false
+                        showPickFromPackDialog = true
+                    }
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.tray_option_from_gallery)) },
+                    leadingContent = {
+                        Icon(imageVector = Icons.Default.Collections, contentDescription = null)
+                    },
+                    modifier = Modifier.clickable {
+                        showTrayOptionsSheet = false
+                        galleryTrayLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    if (showPickFromPackDialog && currentPack != null) {
+        AlertDialog(
+            onDismissRequest = { showPickFromPackDialog = false },
+            title = { Text(stringResource(R.string.tray_pick_from_pack_title)) },
+            text = {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(currentPack.stickers, key = { "tray_${it.id}_${it.imageFileName}" }) { sticker ->
+                        val stickerModel = remember(sticker.filePath) {
+                            ImageRequest.Builder(context)
+                                .data(File(sticker.filePath))
+                                .size(192)
+                                .build()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .clickable {
+                                    viewModel.setTrayIconFromSticker(currentPack, sticker)
+                                    showPickFromPackDialog = false
+                                }
+                                .padding(4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AsyncImage(
+                                model = stickerModel,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPickFromPackDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }

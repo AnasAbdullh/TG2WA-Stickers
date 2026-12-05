@@ -1,6 +1,7 @@
 import http from "node:http";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { createTelegramBot, registerTelegramWebhook } from "./bot.mjs";
 
 const PACK_NAME_REGEX = /^[a-zA-Z0-9_]{1,64}$/;
 const FILE_ID_REGEX = /^[a-zA-Z0-9_-]{10,256}$/;
@@ -554,6 +555,7 @@ export function createRequestHandler(
 ) {
   const releaseCache = { data: null, cachedAt: 0 };
   const reportRateLimits = new Map();
+  const telegramBot = createTelegramBot(env, fetchImpl, nowFn);
 
   return async (req, res) => {
     if (req.method === "OPTIONS") {
@@ -566,6 +568,40 @@ export function createRequestHandler(
     const url = new URL(req.url || "/", `http://${host}`);
 
     try {
+      if (url.pathname === "/api/telegram-webhook") {
+        if (req.method !== "POST") {
+          return sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" });
+        }
+        const configuredSecret =
+          typeof env.WEBHOOK_SECRET === "string" ? env.WEBHOOK_SECRET.trim() : "";
+        if (
+          configuredSecret &&
+          req.headers["x-telegram-bot-api-secret-token"] !== configuredSecret
+        ) {
+          return sendJson(res, 401, { error: "UNAUTHORIZED" });
+        }
+        const botToken =
+          (typeof env.BOT_TOKEN === "string" && env.BOT_TOKEN.trim()) ||
+          (typeof env.TELEGRAM_BOT_TOKEN === "string" && env.TELEGRAM_BOT_TOKEN.trim());
+        if (!botToken) {
+          return sendJson(res, 500, { error: "SERVER_MISCONFIGURED" });
+        }
+        let update;
+        try {
+          update = await readJsonBody(req, 1024 * 1024);
+        } catch (err) {
+          if (err?.code === "PAYLOAD_TOO_LARGE") {
+            return sendJson(res, 413, { ok: false, error: "Payload too large" });
+          }
+          return sendJson(res, 400, { ok: false, error: "Invalid JSON payload" });
+        }
+        sendJson(res, 200, { ok: true });
+        telegramBot.handleUpdate(update).catch((err) => {
+          console.error("Telegram webhook processing error:", err?.message || err);
+        });
+        return;
+      }
+
       if (url.pathname === "/api/report-error") {
         if (req.method !== "POST") {
           return sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" });
@@ -629,6 +665,7 @@ export function startServer(port = Number(process.env.PORT) || 3000, env = proce
   const server = http.createServer(createRequestHandler(env));
   server.listen(port, "0.0.0.0", () => {
     console.log(`TG2WA Render proxy listening on 0.0.0.0:${port}`);
+    registerTelegramWebhook(env).catch(() => {});
   });
   return server;
 }

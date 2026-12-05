@@ -23,15 +23,25 @@ class TrayIconGenerator(
         firstStickerFile: File,
         isAnimated: Boolean,
         outputDir: File
+    ): Result<File> = generateToFile(
+        sourceFile = firstStickerFile,
+        isAnimated = isAnimated,
+        outputFile = File(outputDir, "tray.png")
+    )
+
+    suspend fun generateToFile(
+        sourceFile: File,
+        isAnimated: Boolean,
+        outputFile: File
     ): Result<File> = withContext(Dispatchers.Default) {
         runCatching {
-            if (!firstStickerFile.exists() || firstStickerFile.length() == 0L) {
-                error("Cannot generate tray icon: first sticker missing.")
+            if (!sourceFile.exists() || sourceFile.length() == 0L) {
+                error("Cannot generate tray icon: source image missing.")
             }
-            outputDir.mkdirs()
+            outputFile.parentFile?.mkdirs()
 
-            val decoded = decodeFirstVisibleFrame(firstStickerFile, isAnimated)
-                ?: error("Failed to decode first sticker frame for tray icon.")
+            val decoded = decodeFirstVisibleFrame(sourceFile, isAnimated)
+                ?: error("Failed to decode image for tray icon.")
 
             val trayBitmap = renderCenteredOn96Canvas(decoded)
             if (decoded != trayBitmap) {
@@ -40,14 +50,13 @@ class TrayIconGenerator(
 
             try {
                 // WhatsApp strictly requires a 96x96 PNG <= 50 KB (never fall back to WebP).
-                val trayPng = File(outputDir, "tray.png")
-                trayPng.outputStream().use { out ->
+                outputFile.outputStream().use { out ->
                     trayBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                 }
-                if (trayPng.length() in 1..WhatsAppValidationSpec.TRAY_SAFETY_MAX_BYTES &&
-                    WhatsAppValidationSpec.isValidTrayIcon(trayPng)
+                if (outputFile.length() in 1..WhatsAppValidationSpec.TRAY_SAFETY_MAX_BYTES &&
+                    WhatsAppValidationSpec.isValidTrayIcon(outputFile)
                 ) {
-                    return@runCatching trayPng
+                    return@runCatching outputFile
                 }
 
                 // Quantize RGB/Alpha channels progressively until PNG fits <= 48 KB
@@ -55,24 +64,24 @@ class TrayIconGenerator(
                 for (shift in bitShifts) {
                     val quantized = quantizeBitmap(trayBitmap, colorBitShift = shift)
                     try {
-                        trayPng.outputStream().use { out ->
+                        outputFile.outputStream().use { out ->
                             quantized.compress(Bitmap.CompressFormat.PNG, 100, out)
                         }
                     } finally {
                         quantized.recycle()
                     }
-                    if (trayPng.length() in 1..WhatsAppValidationSpec.TRAY_SAFETY_MAX_BYTES &&
-                        WhatsAppValidationSpec.isValidTrayIcon(trayPng)
+                    if (outputFile.length() in 1..WhatsAppValidationSpec.TRAY_SAFETY_MAX_BYTES &&
+                        WhatsAppValidationSpec.isValidTrayIcon(outputFile)
                     ) {
-                        return@runCatching trayPng
+                        return@runCatching outputFile
                     }
                 }
 
-                if (!WhatsAppValidationSpec.isValidTrayIcon(trayPng)) {
-                    trayPng.delete()
+                if (!WhatsAppValidationSpec.isValidTrayIcon(outputFile)) {
+                    outputFile.delete()
                     error("Tray PNG icon exceeds 50 KB WhatsApp limit even after color quantization.")
                 }
-                trayPng
+                outputFile
             } finally {
                 trayBitmap.recycle()
             }
@@ -80,9 +89,6 @@ class TrayIconGenerator(
     }
 
     private fun decodeFirstVisibleFrame(stickerFile: File, isAnimated: Boolean): Bitmap? {
-        if (!isAnimated) {
-            return BitmapFactory.decodeFile(stickerFile.absolutePath)
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val decoded = runCatching {
                 val source = ImageDecoder.createSource(stickerFile)
@@ -91,9 +97,12 @@ class TrayIconGenerator(
                 }
             }.getOrNull()
             if (decoded != null) {
-                if (!isFullyTransparent(decoded)) return decoded
+                if (!isAnimated || !isFullyTransparent(decoded)) return decoded
                 decoded.recycle()
             }
+        }
+        if (!isAnimated) {
+            return BitmapFactory.decodeFile(stickerFile.absolutePath)
         }
 
         // Try extracting a slightly later frame first in case frame 0 is a transparent fade-in,

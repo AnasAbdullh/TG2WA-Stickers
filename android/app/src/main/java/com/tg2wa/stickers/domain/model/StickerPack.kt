@@ -4,7 +4,8 @@ data class StickerItem(
     val id: Long = 0L,
     val imageFileName: String,
     val emojis: List<String>,
-    val filePath: String
+    val filePath: String,
+    val isSelected: Boolean = true
 )
 
 data class StickerPack(
@@ -19,5 +20,14 @@ data class StickerPack(
     val sourceTelegramName: String,
     val createdAt: Long,
     val stickers: List<StickerItem>,
-    val isAddedToWhatsApp: Boolean = false
-)
+    val isAddedToWhatsApp: Boolean = false,
+    val selectedStickerCount: Int = stickers.count { it.isSelected },
+    val totalStickerCount: Int = stickers.size
+) {
+    val displayStickerCount: Int
+        get() = when {
+            selectedStickerCount > 0 -> selectedStickerCount
+            stickers.isNotEmpty() && stickers.all { it.isSelected } -> stickers.size
+            else -> selectedStickerCount
+        }
+}

@@ -32,6 +32,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
 import com.tg2wa.stickers.util.AppLog
 import com.tg2wa.stickers.whatsapp.StickerContentProvider
 import com.tg2wa.stickers.whatsapp.WhatsAppExportResult
@@ -49,12 +50,16 @@ data class PendingWhatsAppExport(
 
 @Stable
 class WhatsAppExportController(
-    val launchExport: (StickerPack) -> Unit
-)
+    private val launchInternal: (StickerPack, String?) -> Unit
+) {
+    fun launchExport(pack: StickerPack, preferredTargetPackage: String? = null) {
+        launchInternal(pack, preferredTargetPackage)
+    }
+}
 
 @Composable
 fun rememberWhatsAppExportController(
-    onAdded: (StickerPack) -> Unit,
+    onAdded: (StickerPack, String?) -> Unit,
     onCancelled: () -> Unit,
     onWhatsAppNotInstalled: () -> Unit
 ): WhatsAppExportController {
@@ -62,36 +67,64 @@ fun rememberWhatsAppExportController(
     val scope = rememberCoroutineScope()
     var pendingExport by remember { mutableStateOf<PendingWhatsAppExport?>(null) }
     var lastLaunchedPack by remember { mutableStateOf<StickerPack?>(null) }
+    var lastTargetPackage by remember { mutableStateOf<String?>(null) }
+    var wasAddedBeforeLaunch by remember { mutableStateOf(false) }
     var validationErrorDialog by remember { mutableStateOf<String?>(null) }
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        val launchedPack = lastLaunchedPack
+        val chosenTarget = lastTargetPackage
+        val wasAdded = wasAddedBeforeLaunch
+
         when (val parsed = WhatsAppExporter.parseResult(result.resultCode, result.data)) {
-            is WhatsAppExportResult.Added -> {
-                AppLog.d(StickerContentProvider.WA_LOG_TAG, "Export result: Added pack=${lastLaunchedPack?.identifier}")
-                lastLaunchedPack?.let(onAdded)
-            }
             is WhatsAppExportResult.ValidationError -> {
                 AppLog.w(
                     StickerContentProvider.WA_LOG_TAG,
-                    "Export result: ValidationError pack=${lastLaunchedPack?.identifier} msg=${parsed.message}"
+                    "Export result: ValidationError pack=${launchedPack?.identifier} msg=${parsed.message}"
                 )
                 validationErrorDialog = parsed.message
-            }
-            is WhatsAppExportResult.Cancelled -> {
-                AppLog.d(StickerContentProvider.WA_LOG_TAG, "Export result: Cancelled pack=${lastLaunchedPack?.identifier}")
                 onCancelled()
+            }
+            is WhatsAppExportResult.Added, is WhatsAppExportResult.Cancelled -> {
+                if (launchedPack == null) {
+                    onCancelled()
+                    return@rememberLauncherForActivityResult
+                }
+                scope.launch {
+                    val isNowWhitelisted = withContext(Dispatchers.IO) {
+                        WhitelistCheck.isWhitelisted(context, launchedPack.identifier)
+                    }
+                    val verified = SequentialAddCoordinator.isVerifiedAdded(
+                        resultCode = result.resultCode,
+                        wasAlreadyAdded = wasAdded,
+                        isNowWhitelisted = isNowWhitelisted
+                    )
+                    AppLog.d(
+                        StickerContentProvider.WA_LOG_TAG,
+                        "Export verification pack=${launchedPack.identifier} rc=${result.resultCode} " +
+                            "wasAdded=$wasAdded nowWhitelisted=$isNowWhitelisted verified=$verified"
+                    )
+                    if (verified) {
+                        onAdded(launchedPack, chosenTarget)
+                    } else {
+                        onCancelled()
+                    }
+                }
             }
         }
     }
 
     fun launchForPackage(pack: StickerPack, targetPackage: String?) {
         lastLaunchedPack = pack
+        lastTargetPackage = targetPackage
+        wasAddedBeforeLaunch = pack.isAddedToWhatsApp
         val intent = WhatsAppExporter.createExportIntent(context, pack, targetPackage)
         try {
             launcher.launch(intent)
         } catch (_: ActivityNotFoundException) {
+            onCancelled()
             onWhatsAppNotInstalled()
         }
     }
@@ -102,7 +135,10 @@ fun rememberWhatsAppExportController(
             pendingExport = null
             launchForPackage(pack, target.packageName)
         },
-        onDismiss = { pendingExport = null }
+        onDismiss = {
+            pendingExport = null
+            onCancelled()
+        }
     )
 
     validationErrorDialog?.let { errorMsg ->
@@ -119,14 +155,21 @@ fun rememberWhatsAppExportController(
     }
 
     return remember(context, scope) {
-        WhatsAppExportController { pack ->
+        WhatsAppExportController { pack, preferredTargetPackage ->
             scope.launch {
                 val targets = withContext(Dispatchers.IO) {
                     WhitelistCheck.getAvailableTargets(context, pack.identifier)
                 }
-                when (targets.size) {
-                    0 -> onWhatsAppNotInstalled()
-                    1 -> launchForPackage(pack, targets.first().packageName)
+                val preferred = preferredTargetPackage?.let { pkg ->
+                    targets.firstOrNull { it.packageName == pkg }
+                }
+                when {
+                    targets.isEmpty() -> {
+                        onCancelled()
+                        onWhatsAppNotInstalled()
+                    }
+                    preferred != null -> launchForPackage(pack, preferred.packageName)
+                    targets.size == 1 -> launchForPackage(pack, targets.first().packageName)
                     else -> pendingExport = PendingWhatsAppExport(pack = pack, targets = targets)
                 }
             }

@@ -21,7 +21,8 @@ data class ConversionProgress(
     val message: String = "",
     val createdPackIdentifiers: List<String> = emptyList(),
     val warningMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val openDetailImmediately: Boolean = false
 ) {
     val fraction: Float
         get() = if (total > 0) (current.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f

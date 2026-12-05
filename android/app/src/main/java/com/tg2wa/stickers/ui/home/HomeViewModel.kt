@@ -1,6 +1,7 @@
 package com.tg2wa.stickers.ui.home
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.ExistingWorkPolicy
@@ -15,10 +16,15 @@ import com.tg2wa.stickers.data.remote.ProxyApiClient
 import com.tg2wa.stickers.domain.model.ConversionProgress
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.domain.splitter.PackGroupHelper
+import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
+import com.tg2wa.stickers.reporting.ReportSendException
 import com.tg2wa.stickers.update.LatestReleaseInfo
 import com.tg2wa.stickers.update.UpdateCheckOutcome
+import com.tg2wa.stickers.util.UriMediaCopier
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
 import com.tg2wa.stickers.worker.PackConversionWorker
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,6 +36,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,14 +46,31 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TG2WAApplication
     private val repository = app.container.repository
     private val proxySettings = app.container.proxySettings
+    private val backupManager = app.container.backupManager
     private val updateChecker = app.container.updateChecker
+    private val crashReportManager = app.container.crashReportManager
     private val workManager = WorkManager.getInstance(application)
 
     private val _inputText = MutableStateFlow("")
     val inputText: StateFlow<String> = _inputText.asStateFlow()
 
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
     private val _proxyBaseUrl = MutableStateFlow(proxySettings.getProxyBaseUrl())
     val proxyBaseUrl: StateFlow<String> = _proxyBaseUrl.asStateFlow()
+
+    private val _customBotToken = MutableStateFlow(proxySettings.getCustomBotToken())
+    val customBotToken: StateFlow<String> = _customBotToken.asStateFlow()
+
+    private val _autoCrashReportingEnabled = MutableStateFlow(proxySettings.isAutoCrashReportingEnabled())
+    val autoCrashReportingEnabled: StateFlow<Boolean> = _autoCrashReportingEnabled.asStateFlow()
+
+    private val _isSendingIssueReport = MutableStateFlow(false)
+    val isSendingIssueReport: StateFlow<Boolean> = _isSendingIssueReport.asStateFlow()
+
+    private val _isBackupBusy = MutableStateFlow(false)
+    val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
 
     private val _conversionProgress = MutableStateFlow(ConversionProgress())
     val conversionProgress: StateFlow<ConversionProgress> = _conversionProgress.asStateFlow()
@@ -73,7 +97,25 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 pack.copy(isAddedToWhatsApp = WhitelistCheck.isWhitelisted(app, pack.identifier))
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val packGroups: StateFlow<List<PackGroupUiModel>> = packs
+        .map { PackGroupHelper.groupPacks(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val filteredPackGroups: StateFlow<List<PackGroupUiModel>> = combine(
+        packGroups,
+        _searchQuery
+    ) { groups, query ->
+        PackGroupHelper.filterGroups(groups, query)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val filteredPacks: StateFlow<List<StickerPack>> = combine(
+        packs,
+        _searchQuery
+    ) { allPacks, query ->
+        filterPacks(allPacks, query)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private var activeWorkId: UUID? = null
     private var observeJob: Job? = null
@@ -103,16 +145,184 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _inputText.value = value
     }
 
-    fun updateProxyBaseUrl(newUrl: String): Boolean {
-        val cleaned = newUrl.trim().trimEnd('/')
-        if (cleaned.isNotEmpty() && !ProxyApiClient.isValidProxyBaseUrl(cleaned)) {
+    fun onSearchQueryChanged(value: String) {
+        _searchQuery.value = value
+    }
+
+    fun clearSearch() {
+        _searchQuery.value = ""
+    }
+
+    companion object {
+        fun filterPacks(packs: List<StickerPack>, query: String): List<StickerPack> {
+            val trimmed = query.trim()
+            if (trimmed.isEmpty()) return packs
+            return packs.filter { pack ->
+                pack.name.contains(trimmed, ignoreCase = true) ||
+                    pack.publisher.contains(trimmed, ignoreCase = true)
+            }
+        }
+    }
+
+    fun updateProxyAndToken(newUrl: String, newBotToken: String): Boolean {
+        val cleanedUrl = newUrl.trim().trimEnd('/')
+        if (cleanedUrl.isNotEmpty() && !ProxyApiClient.isValidProxyBaseUrl(cleanedUrl)) {
             _feedbackMessage.value = app.getString(R.string.proxy_invalid_url)
             return false
         }
-        proxySettings.setProxyBaseUrl(cleaned)
+        proxySettings.setProxyBaseUrl(cleanedUrl)
+        proxySettings.setCustomBotToken(newBotToken)
         _proxyBaseUrl.value = proxySettings.getProxyBaseUrl()
-        _feedbackMessage.value = app.getString(R.string.proxy_updated)
+        _customBotToken.value = proxySettings.getCustomBotToken()
+        _feedbackMessage.value = app.getString(R.string.settings_saved)
         return true
+    }
+
+    fun resetProxyBaseUrl(): String {
+        val defaultUrl = proxySettings.resetProxyBaseUrl()
+        _proxyBaseUrl.value = defaultUrl
+        _feedbackMessage.value = app.getString(R.string.proxy_reset_done)
+        return defaultUrl
+    }
+
+    fun setAutoCrashReportingEnabled(enabled: Boolean) {
+        proxySettings.setAutoCrashReportingEnabled(enabled)
+        _autoCrashReportingEnabled.value = enabled
+    }
+
+    fun submitIssueReport(
+        userNote: String,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    ) {
+        val trimmed = userNote.trim()
+        if (trimmed.isEmpty() || _isSendingIssueReport.value) return
+        viewModelScope.launch {
+            _isSendingIssueReport.value = true
+            try {
+                crashReportManager.submitUserIssue(trimmed).fold(
+                    onSuccess = {
+                        _feedbackMessage.value = app.getString(R.string.report_issue_sent_toast)
+                        onResult(true, null)
+                    },
+                    onFailure = { err ->
+                        val msgRes = if ((err as? ReportSendException)?.isRateLimited == true) {
+                            R.string.report_issue_rate_limited_toast
+                        } else {
+                            R.string.report_issue_failed_toast
+                        }
+                        val errMsg = app.getString(msgRes)
+                        _feedbackMessage.value = errMsg
+                        onResult(false, errMsg)
+                    }
+                )
+            } finally {
+                _isSendingIssueReport.value = false
+            }
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri)?.use { out ->
+                        backupManager.exportBackup(out)
+                    } ?: Result.failure(IllegalStateException("Could not open backup destination"))
+                }
+                _feedbackMessage.value = result.fold(
+                    onSuccess = { count -> app.getString(R.string.backup_export_success, count) },
+                    onFailure = { app.getString(R.string.backup_export_failed) }
+                )
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun restoreBackupFromUri(uri: Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        backupManager.restoreBackup(input)
+                    } ?: Result.failure(IllegalStateException("Could not open backup file"))
+                }
+                result.fold(
+                    onSuccess = { count ->
+                        refreshWhitelistStatus()
+                        _feedbackMessage.value = app.getString(R.string.backup_restore_success, count)
+                    },
+                    onFailure = {
+                        _feedbackMessage.value = app.getString(R.string.backup_restore_failed)
+                    }
+                )
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun startLocalMediaImport(uris: List<Uri>, fromExternalIntent: Boolean = false) {
+        if (uris.isEmpty()) return
+        if (fromExternalIntent) {
+            _navigateHomeEvents.tryEmit(Unit)
+        }
+
+        val packTitle = app.getString(R.string.local_pack_default_title)
+        val sourceKey = "custom_${System.currentTimeMillis()}"
+        _conversionProgress.value = ConversionProgress(
+            packName = sourceKey,
+            packTitle = packTitle,
+            stage = ConversionStage.CONVERTING,
+            current = 0,
+            total = uris.size,
+            message = app.getString(R.string.local_importing_files)
+        )
+
+        viewModelScope.launch {
+            val stagedDir = File(app.cacheDir, "local_import_${UUID.randomUUID()}")
+            val copiedFiles = withContext(Dispatchers.IO) {
+                UriMediaCopier.copyUrisToDirectory(app, uris, stagedDir)
+            }
+            if (copiedFiles.isEmpty()) {
+                stagedDir.deleteRecursively()
+                _conversionProgress.value = ConversionProgress(
+                    packName = sourceKey,
+                    packTitle = packTitle,
+                    stage = ConversionStage.FAILED,
+                    errorMessage = app.getString(R.string.local_no_supported_files)
+                )
+                return@launch
+            }
+
+            val request = OneTimeWorkRequestBuilder<PackConversionWorker>()
+                .addTag(PackConversionWorker.TAG_CONVERSION)
+                .setInputData(
+                    workDataOf(
+                        PackConversionWorker.KEY_IMPORT_MODE to PackConversionWorker.MODE_LOCAL,
+                        PackConversionWorker.KEY_LOCAL_INPUT_DIR to stagedDir.absolutePath,
+                        PackConversionWorker.KEY_PACK_INPUT to sourceKey,
+                        PackConversionWorker.KEY_PACK_TITLE to packTitle
+                    )
+                )
+                .build()
+
+            activeWorkId = request.id
+            _conversionProgress.value = _conversionProgress.value.copy(
+                workId = request.id.toString()
+            )
+
+            workManager.enqueueUniqueWork(
+                "tg2wa_import_$sourceKey",
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+            observeWork(request.id)
+        }
     }
 
     fun startImport(rawInput: String = _inputText.value, fromExternalIntent: Boolean = false) {
@@ -196,6 +406,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val out = info.outputData
                 val ids = out.getStringArray(PackConversionWorker.KEY_CREATED_PACK_IDS)?.toList()
                     ?: emptyList()
+                val isLocalImport =
+                    out.getString(PackConversionWorker.KEY_IMPORT_MODE) == PackConversionWorker.MODE_LOCAL
                 _conversionProgress.value = ConversionProgress(
                     workId = workId.toString(),
                     packName = out.getString(PackConversionWorker.KEY_PACK_NAME).orEmpty(),
@@ -205,7 +417,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     total = 1,
                     message = app.getString(R.string.worker_conversion_complete),
                     createdPackIdentifiers = ids,
-                    warningMessage = out.getString(PackConversionWorker.KEY_WARNING)
+                    warningMessage = out.getString(PackConversionWorker.KEY_WARNING),
+                    openDetailImmediately = isLocalImport
                 )
                 _inputText.value = ""
                 refreshWhitelistStatus()
@@ -241,6 +454,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun deletePack(identifier: String) {
         viewModelScope.launch {
             repository.deletePack(identifier)
+            _feedbackMessage.value = app.getString(R.string.pack_deleted_toast)
+        }
+    }
+
+    fun deletePackGroup(groupKey: String) {
+        viewModelScope.launch {
+            repository.deletePackGroup(groupKey)
             _feedbackMessage.value = app.getString(R.string.pack_deleted_toast)
         }
     }

@@ -21,5 +21,6 @@ data class StickerEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val packIdentifier: String,
     val imageFileName: String,
-    val emojis: String
+    val emojis: String,
+    val isSelected: Boolean = true
 )

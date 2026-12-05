@@ -2,15 +2,20 @@ package com.tg2wa.stickers.data.repository
 
 import android.content.Context
 import com.tg2wa.stickers.data.local.StickerPackDao
+import com.tg2wa.stickers.data.local.StickerPackSummaryRow
 import com.tg2wa.stickers.data.local.StickerPackWithStickers
 import com.tg2wa.stickers.data.remote.ProxyApiClient
 import com.tg2wa.stickers.data.remote.dto.TelegramPackDto
 import com.tg2wa.stickers.domain.converter.ConversionEngine
 import com.tg2wa.stickers.domain.converter.ConversionOutput
+import com.tg2wa.stickers.domain.converter.LocalMediaInput
+import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
 import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -25,20 +30,29 @@ class StickerPackRepository(
         get() = File(context.filesDir, "stickers").apply { mkdirs() }
 
     fun observeAllPacks(): Flow<List<StickerPack>> =
-        dao.observeAllPacksWithStickers().map { list ->
-            list.map { it.toDomainModel() }
+        combine(
+            dao.observeAllPacksWithStickers(),
+            dao.observeAllPackSummaries()
+        ) { list, summaries ->
+            val summaryById = summaries.associateBy { it.pack.identifier }
+            list.map { it.toDomainModel(summaryById[it.pack.identifier]) }
         }
 
     fun observePack(identifier: String): Flow<StickerPack?> =
         dao.observePackWithStickers(identifier).map { it?.toDomainModel() }
 
-    suspend fun fetchTelegramPack(packNameOrUrl: String, baseUrl: String): TelegramPackDto =
-        apiClient.fetchStickerSet(packNameOrUrl, baseUrl)
+    suspend fun fetchTelegramPack(
+        packNameOrUrl: String,
+        baseUrl: String,
+        botToken: String = ""
+    ): TelegramPackDto =
+        apiClient.fetchStickerSet(packNameOrUrl, baseUrl, botToken)
 
     suspend fun importAndConvertPack(
         packDto: TelegramPackDto,
         baseUrl: String,
         tempDir: File,
+        botToken: String = "",
         onDownloadProgress: suspend (completed: Int, total: Int) -> Unit,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
@@ -48,6 +62,7 @@ class StickerPackRepository(
             tempDir = tempDir,
             baseUrl = baseUrl,
             concurrency = ProxyApiClient.DEFAULT_DOWNLOAD_CONCURRENCY,
+            botToken = botToken,
             onProgress = onDownloadProgress
         )
 
@@ -60,8 +75,31 @@ class StickerPackRepository(
             onValidating = onValidating
         )
 
+        persistPackBundles(sourceKey = packDto.name, output = output)
+        return output
+    }
+
+    suspend fun importAndConvertLocalFiles(
+        sourceKey: String,
+        packTitle: String,
+        localInputs: List<LocalMediaInput>,
+        onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
+        onValidating: suspend () -> Unit
+    ): ConversionOutput {
+        val output = conversionEngine.convertAndPackageLocal(
+            sourceKey = sourceKey,
+            packTitle = packTitle,
+            localInputs = localInputs,
+            onConvertProgress = onConvertProgress,
+            onValidating = onValidating
+        )
+        persistPackBundles(sourceKey = sourceKey, output = output)
+        return output
+    }
+
+    private suspend fun persistPackBundles(sourceKey: String, output: ConversionOutput) {
         withContext(Dispatchers.IO) {
-            val previousIds = dao.getIdentifiersBySourceTelegramName(packDto.name)
+            val previousIds = dao.getIdentifiersBySourceTelegramName(sourceKey)
             val newIds = output.packs.map { it.pack.identifier }.toSet()
 
             // Move newly staged packs into permanent storage
@@ -74,9 +112,9 @@ class StickerPackRepository(
                 }
             }
 
-            // Atomically replace Room records for this Telegram source pack
+            // Atomically replace Room records for this source key
             dao.replacePacksForSource(
-                sourceTelegramName = packDto.name,
+                sourceTelegramName = sourceKey,
                 bundles = output.packs.map { it.pack to it.stickers }
             )
 
@@ -88,19 +126,111 @@ class StickerPackRepository(
                 }
             }
         }
-        return output
     }
 
     suspend fun updatePackMetadata(identifier: String, newName: String, newPublisher: String) {
         withContext(Dispatchers.IO) {
             val existing = dao.getPackWithStickers(identifier)?.pack ?: return@withContext
+            val cleanPublisher = newPublisher.trim().ifEmpty { existing.publisher }.take(128)
+            val rawName = newName.trim().ifEmpty { existing.name }.take(128)
+
+            val allPacks = dao.getAllPacksWithStickers()
+            val siblings = allPacks.map { it.pack }.filter {
+                it.sourceTelegramName == existing.sourceTelegramName && existing.sourceTelegramName.isNotBlank()
+            }
+
+            if (siblings.size > 1) {
+                val baseTitle = PackGroupHelper.extractBaseTitle(rawName)
+                for (sibling in siblings) {
+                    val siblingName = PackGroupHelper.applyBaseTitleToSibling(sibling.name, baseTitle)
+                    val nextVersion = ((sibling.imageDataVersion.toIntOrNull() ?: 1) + 1).toString()
+                    dao.updatePackMetadata(
+                        identifier = sibling.identifier,
+                        name = siblingName,
+                        publisher = cleanPublisher,
+                        imageDataVersion = nextVersion
+                    )
+                }
+            } else {
+                val nextVersion = ((existing.imageDataVersion.toIntOrNull() ?: 1) + 1).toString()
+                dao.updatePackMetadata(
+                    identifier = identifier,
+                    name = rawName,
+                    publisher = cleanPublisher,
+                    imageDataVersion = nextVersion
+                )
+            }
+        }
+    }
+
+    suspend fun setSelectedStickers(identifier: String, selectedIds: Set<Long>) {
+        withContext(Dispatchers.IO) {
+            val existing = dao.getPackWithStickers(identifier)?.pack ?: return@withContext
+            if (selectedIds.isEmpty()) {
+                dao.clearPackStickerSelection(identifier)
+            } else {
+                dao.setSelectedStickersForPack(identifier, selectedIds.toList())
+            }
             val nextVersion = ((existing.imageDataVersion.toIntOrNull() ?: 1) + 1).toString()
-            dao.updatePackMetadata(
+            dao.updatePackVersion(identifier, nextVersion)
+        }
+    }
+
+    suspend fun updateTrayIconFromFile(
+        identifier: String,
+        sourceFile: File,
+        isAnimatedSource: Boolean
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val existing = dao.getPackWithStickers(identifier)?.pack
+                ?: error("Sticker pack not found: $identifier")
+            val packDir = File(permanentStickersDir, identifier).apply { mkdirs() }
+            val newFileName = "tray_${System.currentTimeMillis()}.png"
+            val outputFile = File(packDir, newFileName)
+
+            val generated = conversionEngine.generateTrayIconFile(
+                sourceFile = sourceFile,
+                isAnimated = isAnimatedSource,
+                outputFile = outputFile
+            ).getOrThrow()
+
+            if (!WhatsAppValidationSpec.isValidTrayIcon(generated)) {
+                generated.delete()
+                error("Tray icon failed WhatsApp 96x96 PNG (< 50 KB) validation.")
+            }
+
+            val nextVersion = ((existing.imageDataVersion.toIntOrNull() ?: 1) + 1).toString()
+            dao.updatePackTrayIcon(
                 identifier = identifier,
-                name = newName.trim().ifEmpty { existing.name }.take(128),
-                publisher = newPublisher.trim().ifEmpty { existing.publisher }.take(128),
+                trayImageFile = newFileName,
                 imageDataVersion = nextVersion
             )
+
+            if (existing.trayImageFile != newFileName) {
+                File(packDir, existing.trayImageFile).delete()
+            }
+
+            // Apply updated tray icon uniformly across sibling parts in multi-part groups
+            if (existing.sourceTelegramName.isNotBlank()) {
+                val siblings = dao.getAllPacksWithStickers()
+                    .map { it.pack }
+                    .filter { it.sourceTelegramName == existing.sourceTelegramName && it.identifier != identifier }
+                for (sibling in siblings) {
+                    val siblingDir = File(permanentStickersDir, sibling.identifier).apply { mkdirs() }
+                    val siblingTrayFile = File(siblingDir, newFileName)
+                    generated.copyTo(siblingTrayFile, overwrite = true)
+                    val siblingNextVer = ((sibling.imageDataVersion.toIntOrNull() ?: 1) + 1).toString()
+                    dao.updatePackTrayIcon(
+                        identifier = sibling.identifier,
+                        trayImageFile = newFileName,
+                        imageDataVersion = siblingNextVer
+                    )
+                    if (sibling.trayImageFile != newFileName) {
+                        File(siblingDir, sibling.trayImageFile).delete()
+                    }
+                }
+            }
+            generated
         }
     }
 
@@ -111,16 +241,38 @@ class StickerPackRepository(
         }
     }
 
-    private fun StickerPackWithStickers.toDomainModel(): StickerPack {
+    suspend fun deletePackGroup(sourceKey: String) {
+        withContext(Dispatchers.IO) {
+            val ids = dao.getIdentifiersBySourceTelegramName(sourceKey)
+            dao.deletePacksBySourceTelegramName(sourceKey)
+            for (id in ids) {
+                File(permanentStickersDir, id).deleteRecursively()
+            }
+        }
+    }
+
+    private fun StickerPackWithStickers.toDomainModel(
+        summary: StickerPackSummaryRow? = null
+    ): StickerPack {
         val packDir = File(permanentStickersDir, pack.identifier)
         val sortedStickers = stickers.sortedBy { it.id }.map { entity ->
             StickerItem(
                 id = entity.id,
                 imageFileName = entity.imageFileName,
                 emojis = entity.emojis.split(",").map { it.trim() }.filter { it.isNotEmpty() },
-                filePath = File(packDir, entity.imageFileName).absolutePath
+                filePath = File(packDir, entity.imageFileName).absolutePath,
+                isSelected = entity.isSelected
             )
         }
+        val selectedFromEntities = sortedStickers.count { it.isSelected }
+        val resolvedSelectedCount = when {
+            summary != null && summary.selectedStickerCount > 0 -> summary.selectedStickerCount
+            selectedFromEntities > 0 -> selectedFromEntities
+            summary != null && summary.totalStickerCount > 0 && sortedStickers.isEmpty() -> summary.totalStickerCount
+            else -> selectedFromEntities
+        }
+        val resolvedTotalCount = maxOf(sortedStickers.size, summary?.totalStickerCount ?: 0)
+
         return StickerPack(
             identifier = pack.identifier,
             name = pack.name,
@@ -133,7 +285,9 @@ class StickerPackRepository(
             sourceTelegramName = pack.sourceTelegramName,
             createdAt = pack.createdAt,
             stickers = sortedStickers,
-            isAddedToWhatsApp = false
+            isAddedToWhatsApp = false,
+            selectedStickerCount = resolvedSelectedCount,
+            totalStickerCount = resolvedTotalCount
         )
     }
 }

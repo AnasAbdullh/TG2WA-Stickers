@@ -55,7 +55,9 @@ class StickerContentProvider : ContentProvider() {
 
             when (code) {
                 METADATA_CODE -> {
-                    val packs = dao.getAllPacksWithStickers().filter { it.stickers.size >= 3 }
+                    val packs = dao.getAllPacksWithStickers().filter { item ->
+                        item.stickers.count { it.isSelected } >= 3
+                    }
                     AppLog.d(WA_LOG_TAG, "query METADATA returning ${packs.size} pack(s)")
                     buildMetadataCursor(packs)
                 }
@@ -77,7 +79,7 @@ class StickerContentProvider : ContentProvider() {
                             "query METADATA_SINGLE id=${p.identifier} idValid=$idOk name=${p.name} " +
                                 "pub=${p.publisher} tray=${p.trayImageFile} ver=${p.imageDataVersion} " +
                                 "avoidCache=${if (p.avoidCache) 1 else 0} anim=${if (p.animatedStickerPack) 1 else 0} " +
-                                "stickers=${pack.stickers.size}"
+                                "stickers=${pack.stickers.count { it.isSelected }}"
                         )
                     }
                     buildMetadataCursor(listOfNotNull(pack))
@@ -89,7 +91,7 @@ class StickerContentProvider : ContentProvider() {
                         AppLog.w(WA_LOG_TAG, "query STICKERS missing identifier in uri=$uri")
                         return buildStickersCursor(emptyList())
                     }
-                    val stickers = dao.getStickersForPack(identifier)
+                    val stickers = dao.getSelectedStickersForPack(identifier).take(30)
                     AppLog.d(
                         WA_LOG_TAG,
                         "query STICKERS id=$identifier count=${stickers.size} " +

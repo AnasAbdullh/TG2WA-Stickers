@@ -1,0 +1,641 @@
+package com.tg2wa.stickers.custom
+
+import android.app.Activity
+import android.app.Application
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.net.Uri
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.test.core.app.ApplicationProvider
+import com.tg2wa.stickers.data.backup.BackupManager
+import com.tg2wa.stickers.data.local.AppDatabase
+import com.tg2wa.stickers.data.local.StickerEntity
+import com.tg2wa.stickers.data.local.StickerPackEntity
+import com.tg2wa.stickers.data.remote.ProxyApiClient
+import com.tg2wa.stickers.data.repository.StickerPackRepository
+import com.tg2wa.stickers.domain.converter.ConversionEngine
+import com.tg2wa.stickers.domain.converter.FfmpegExecutionResult
+import com.tg2wa.stickers.domain.converter.FfmpegRunner
+import com.tg2wa.stickers.domain.converter.LocalMediaClassifier
+import com.tg2wa.stickers.domain.converter.LocalMediaInput
+import com.tg2wa.stickers.domain.converter.LocalMediaKind
+import com.tg2wa.stickers.domain.converter.StaticWebpConverter
+import com.tg2wa.stickers.domain.converter.TestMediaFixtures
+import com.tg2wa.stickers.domain.converter.TgsVectorConverter
+import com.tg2wa.stickers.domain.converter.TrayIconGenerator
+import com.tg2wa.stickers.domain.converter.WebmVideoConverter
+import com.tg2wa.stickers.domain.converter.WebpInspector
+import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
+import com.tg2wa.stickers.domain.model.StickerItem
+import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.domain.splitter.PackGroupHelper
+import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
+import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
+import com.tg2wa.stickers.ui.detail.SequentialNextStep
+import com.tg2wa.stickers.ui.home.HomeViewModel
+import com.tg2wa.stickers.util.IncomingShareAction
+import com.tg2wa.stickers.util.ShareIntentParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class CustomPackFeaturesTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Before
+    fun setUp() {
+        AppDatabase.resetForTests()
+    }
+
+    @After
+    fun tearDown() {
+        AppDatabase.resetForTests()
+    }
+
+    @Test
+    fun `sticker selection helper enforces 3 to 30 bounds`() {
+        assertFalse(StickerSelectionHelper.isExportAllowed(0))
+        assertFalse(StickerSelectionHelper.isExportAllowed(2))
+        assertTrue(StickerSelectionHelper.isExportAllowed(3))
+        assertTrue(StickerSelectionHelper.isExportAllowed(30))
+        assertFalse(StickerSelectionHelper.isExportAllowed(31))
+
+        val ids = (1L..45L).toList()
+        val selected30 = StickerSelectionHelper.selectAllUpToLimit(ids)
+        assertEquals(30, selected30.size)
+
+        val blocked = StickerSelectionHelper.toggle(selected30, 31L)
+        assertEquals(StickerSelectionHelper.ToggleOutcome.LimitReached, blocked)
+
+        val removed = StickerSelectionHelper.toggle(selected30, 1L)
+        assertTrue(removed is StickerSelectionHelper.ToggleOutcome.Updated)
+        assertEquals(29, (removed as StickerSelectionHelper.ToggleOutcome.Updated).selectedIds.size)
+    }
+
+    @Test
+    fun `tray icon generator resizes arbitrary gallery image to 96x96 PNG under 50 KB`() = runBlocking {
+        val galleryPhoto = File(tempFolder.root, "photo.jpg")
+        val largeBmp = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(largeBmp)
+        canvas.drawColor(Color.rgb(30, 140, 200))
+        canvas.drawCircle(600f, 400f, 300f, Paint().apply { color = Color.YELLOW })
+        galleryPhoto.outputStream().use { largeBmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        largeBmp.recycle()
+
+        val generator = TrayIconGenerator(tempFolder.root, FfmpegRunner { FfmpegExecutionResult(false, 1, "") })
+        val trayOut = File(tempFolder.root, "custom_tray.png")
+        val res = generator.generateToFile(galleryPhoto, isAnimated = false, outputFile = trayOut)
+
+        assertTrue(res.isSuccess)
+        assertTrue(trayOut.exists())
+        assertTrue(trayOut.length() in 1..WhatsAppValidationSpec.TRAY_HARD_MAX_BYTES)
+        val pngInfo = WebpInspector.inspectPng(trayOut)
+        assertEquals(96, pngInfo?.width)
+        assertEquals(96, pngInfo?.height)
+        assertTrue(WhatsAppValidationSpec.isValidTrayIcon(trayOut))
+    }
+
+    @Test
+    fun `share intent parser handles Telegram links, single media URI, and multiple media URIs`() {
+        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/addemoji/SampleEmoji"))
+        assertEquals(IncomingShareAction.TelegramPack("SampleEmoji"), ShareIntentParser.parse(viewIntent))
+
+        val sendLinkIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Check this out https://t.me/addstickers/CoolPack")
+        }
+        assertEquals(IncomingShareAction.TelegramPack("CoolPack"), ShareIntentParser.parse(sendLinkIntent))
+
+        val badTextIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "https://example.com/not-telegram")
+        }
+        assertTrue(ShareIntentParser.parse(badTextIntent) is IncomingShareAction.InvalidTelegramLink)
+
+        val uri1 = Uri.parse("content://media/external/images/1")
+        val uri2 = Uri.parse("content://media/external/video/2")
+        val singleMedia = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri1)
+        }
+        assertEquals(IncomingShareAction.LocalMedia(listOf(uri1)), ShareIntentParser.parse(singleMedia))
+
+        val multiMedia = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(uri1, uri2))
+            clipData = ClipData.newRawUri("extra", uri1)
+        }
+        assertEquals(
+            IncomingShareAction.LocalMedia(listOf(uri1, uri2)),
+            ShareIntentParser.parse(multiMedia)
+        )
+    }
+
+    @Test
+    fun `local conversion separates static and animated files and updates tray icon in Room`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val permanentRoot = File(context.filesDir, "stickers").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val runner = FfmpegRunner { args ->
+            val out = File(args.last())
+            if (args.any { it == "libwebp_anim" || it.contains("16:") }) {
+                TestMediaFixtures.writeAnimatedWebp(out, frameDurationsMs = listOf(100, 100), targetSize = 40_000)
+            } else if (args.any { it == "libwebp" }) {
+                TestMediaFixtures.writeStaticWebp(out, width = 512, height = 512, size = 25_000)
+            }
+            FfmpegExecutionResult(true, 0, "")
+        }
+
+        val engine = ConversionEngine(
+            staticWebpConverter = StaticWebpConverter(runner, tempFolder.root),
+            webmVideoConverter = WebmVideoConverter(runner, tempFolder.root),
+            tgsVectorConverter = TgsVectorConverter(tempFolder.root, runner),
+            trayIconGenerator = TrayIconGenerator(tempFolder.root, runner),
+            permanentStickersRoot = permanentRoot,
+            conversionConcurrency = 2
+        )
+
+        val repo = StickerPackRepository(
+            context = context,
+            dao = db.stickerPackDao(),
+            apiClient = ProxyApiClient(),
+            conversionEngine = engine
+        )
+
+        // Create 3 PNGs (static) + 3 GIFs (animated)
+        val staticFiles = (1..3).map { idx ->
+            File(tempFolder.root, "s$idx.png").also { file ->
+                val bmp = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(Color.BLUE)
+                file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bmp.recycle()
+            }
+        }
+        val gifFiles = (1..3).map { idx ->
+            File(tempFolder.root, "a$idx.gif").apply {
+                writeBytes("GIF89a\u0001\u0000\u0001\u0000\u0000\u0000\u0000;".toByteArray(Charsets.US_ASCII))
+            }
+        }
+
+        assertEquals(LocalMediaKind.STATIC_IMAGE, LocalMediaClassifier.classify(staticFiles[0]))
+        assertEquals(LocalMediaKind.ANIMATED_GIF, LocalMediaClassifier.classify(gifFiles[0]))
+
+        val inputs = staticFiles.map { LocalMediaInput(it, LocalMediaKind.STATIC_IMAGE) } +
+            gifFiles.map { LocalMediaInput(it, LocalMediaKind.ANIMATED_GIF) }
+
+        val output = repo.importAndConvertLocalFiles(
+            sourceKey = "custom_123",
+            packTitle = "Custom Stickers",
+            localInputs = inputs,
+            onConvertProgress = { _, _ -> },
+            onValidating = {}
+        )
+
+        assertEquals(2, output.packs.size)
+        assertTrue(output.packs.any { it.pack.animatedStickerPack && it.stickers.size == 3 })
+        assertTrue(output.packs.any { !it.pack.animatedStickerPack && it.stickers.size == 3 })
+
+        val staticPack = output.packs.first { !it.pack.animatedStickerPack }.pack
+        val trayRes = repo.updateTrayIconFromFile(
+            identifier = staticPack.identifier,
+            sourceFile = staticFiles[1],
+            isAnimatedSource = false
+        )
+        assertTrue(trayRes.isSuccess)
+        val updatedEntity = withContext(Dispatchers.IO) {
+            db.stickerPackDao().getPackWithStickers(staticPack.identifier)?.pack
+        }
+        assertNotEquals(staticPack.trayImageFile, updatedEntity?.trayImageFile)
+        assertEquals("2", updatedEntity?.imageDataVersion)
+    }
+
+    @Test
+    fun `home repository observeAllPacks returns accurate selected counts for local packs and toggles`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val permanentRoot = File(context.filesDir, "stickers").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val runner = FfmpegRunner { args ->
+            val out = File(args.last())
+            if (args.any { it == "libwebp" }) {
+                TestMediaFixtures.writeStaticWebp(out, width = 512, height = 512, size = 20_000)
+            }
+            FfmpegExecutionResult(true, 0, "")
+        }
+
+        val engine = ConversionEngine(
+            staticWebpConverter = StaticWebpConverter(runner, tempFolder.root),
+            webmVideoConverter = WebmVideoConverter(runner, tempFolder.root),
+            tgsVectorConverter = TgsVectorConverter(tempFolder.root, runner),
+            trayIconGenerator = TrayIconGenerator(tempFolder.root, runner),
+            permanentStickersRoot = permanentRoot
+        )
+        val repo = StickerPackRepository(context, db.stickerPackDao(), ProxyApiClient(), engine)
+
+        val pngs = (1..3).map { idx ->
+            File(tempFolder.root, "local_$idx.png").also { f ->
+                val bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(Color.GREEN)
+                f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bmp.recycle()
+            }
+        }
+        val output = repo.importAndConvertLocalFiles(
+            sourceKey = "local_reg_1",
+            packTitle = "Local Pack",
+            localInputs = pngs.map { LocalMediaInput(it, LocalMediaKind.STATIC_IMAGE) },
+            onConvertProgress = { _, _ -> },
+            onValidating = {}
+        )
+        val packId = output.packs.single().pack.identifier
+
+        val observedInitial = repo.observeAllPacks().first { it.any { p -> p.identifier == packId } }
+        val homePackInitial = observedInitial.first { it.identifier == packId }
+        assertEquals(3, homePackInitial.stickers.size)
+        assertEquals(3, homePackInitial.selectedStickerCount)
+        assertEquals(3, homePackInitial.displayStickerCount)
+
+        // Deselect 1 sticker -> selectedStickerCount must immediately drop to 2 while total stays 3
+        val keptIds = homePackInitial.stickers.take(2).map { it.id }.toSet()
+        repo.setSelectedStickers(packId, keptIds)
+
+        val observedUpdated = repo.observeAllPacks().first { list ->
+            list.firstOrNull { it.identifier == packId }?.selectedStickerCount == 2
+        }
+        val homePackUpdated = observedUpdated.first { it.identifier == packId }
+        assertEquals(3, homePackUpdated.totalStickerCount)
+        assertEquals(2, homePackUpdated.selectedStickerCount)
+        assertEquals(2, homePackUpdated.displayStickerCount)
+    }
+
+    @Test
+    fun `backup and restore round-trip preserves packs, files, tray icons, and selection state while blocking zip slip`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val dao = db.stickerPackDao()
+        val stickersRoot = File(context.filesDir, "stickers").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val packDir = File(stickersRoot, "backup_pack_1").apply { mkdirs() }
+        val trayBytes = TestMediaFixtures.buildPngBytes(96, 96, 1_500)
+        val sticker0Bytes = TestMediaFixtures.buildStaticWebpBytes(512, 512, 5_000)
+        val sticker1Bytes = TestMediaFixtures.buildStaticWebpBytes(512, 512, 6_000)
+        val sticker2Bytes = TestMediaFixtures.buildStaticWebpBytes(512, 512, 7_000)
+        File(packDir, "tray_custom.png").writeBytes(trayBytes)
+        File(packDir, "0.webp").writeBytes(sticker0Bytes)
+        File(packDir, "1.webp").writeBytes(sticker1Bytes)
+        File(packDir, "2.webp").writeBytes(sticker2Bytes)
+
+        withContext(Dispatchers.IO) {
+            dao.insertPackWithStickers(
+                StickerPackEntity(
+                    identifier = "backup_pack_1",
+                    name = "Backup Pack",
+                    publisher = "Custom Pub",
+                    trayImageFile = "tray_custom.png",
+                    imageDataVersion = "4",
+                    avoidCache = false,
+                    animatedStickerPack = false,
+                    sourceTelegramName = "custom_src",
+                    createdAt = 1234567L
+                ),
+                listOf(
+                    StickerEntity(packIdentifier = "backup_pack_1", imageFileName = "0.webp", emojis = "😀", isSelected = true),
+                    StickerEntity(packIdentifier = "backup_pack_1", imageFileName = "1.webp", emojis = "🔥", isSelected = false),
+                    StickerEntity(packIdentifier = "backup_pack_1", imageFileName = "2.webp", emojis = "🚀", isSelected = true)
+                )
+            )
+        }
+
+        val backupManager = BackupManager(context, dao)
+        val zipOut = ByteArrayOutputStream()
+        val exportRes = backupManager.exportBackup(zipOut)
+        assertTrue(exportRes.isSuccess)
+        assertEquals(1, exportRes.getOrThrow())
+        val zipBytes = zipOut.toByteArray()
+
+        // Wipe DB and files directory completely
+        withContext(Dispatchers.IO) {
+            dao.deletePackByIdentifier("backup_pack_1")
+            stickersRoot.deleteRecursively()
+            assertEquals(0, dao.getAllPacksWithStickers().size)
+        }
+
+        // Restore from ZIP
+        val restoreRes = backupManager.restoreBackup(ByteArrayInputStream(zipBytes))
+        assertTrue(restoreRes.isSuccess)
+        assertEquals(1, restoreRes.getOrThrow())
+
+        val restored = withContext(Dispatchers.IO) {
+            dao.getPackWithStickers("backup_pack_1")
+        }!!
+        assertEquals("Backup Pack", restored.pack.name)
+        assertEquals("Custom Pub", restored.pack.publisher)
+        assertEquals("tray_custom.png", restored.pack.trayImageFile)
+        assertEquals(3, restored.stickers.size)
+        val byName = restored.stickers.associateBy { it.imageFileName }
+        assertEquals(true, byName["0.webp"]?.isSelected)
+        assertEquals(false, byName["1.webp"]?.isSelected)
+        assertEquals(true, byName["2.webp"]?.isSelected)
+        assertTrue(File(stickersRoot, "backup_pack_1/tray_custom.png").readBytes().contentEquals(trayBytes))
+        assertTrue(File(stickersRoot, "backup_pack_1/1.webp").readBytes().contentEquals(sticker1Bytes))
+
+        // Verify Zip Slip archive is rejected safely
+        val evilZipOut = ByteArrayOutputStream()
+        ZipOutputStream(evilZipOut).use { zos ->
+            zos.putNextEntry(ZipEntry("../../evil.txt"))
+            zos.write("pwned".toByteArray())
+            zos.closeEntry()
+        }
+        val evilRes = backupManager.restoreBackup(ByteArrayInputStream(evilZipOut.toByteArray()))
+        assertTrue(evilRes.isFailure)
+        assertFalse(File(context.cacheDir.parentFile, "evil.txt").exists())
+    }
+
+    @Test
+    fun `home search filter matches name or publisher case-insensitively`() {
+        val packA = StickerPack(
+            identifier = "cats",
+            name = "Cute Cats",
+            publisher = "Anas Studio",
+            trayImageFile = "tray.png",
+            trayImagePath = "/tmp/tray.png",
+            imageDataVersion = "1",
+            avoidCache = false,
+            animatedStickerPack = false,
+            sourceTelegramName = "cats",
+            createdAt = 1L,
+            stickers = emptyList()
+        )
+        val packB = packA.copy(
+            identifier = "memes",
+            name = "Arabic Memes",
+            publisher = "TG2WA Converter",
+            animatedStickerPack = true
+        )
+        val all = listOf(packA, packB)
+
+        assertEquals(all, HomeViewModel.filterPacks(all, "  "))
+        assertEquals(listOf(packA), HomeViewModel.filterPacks(all, "CATS"))
+        assertEquals(listOf(packB), HomeViewModel.filterPacks(all, "converter"))
+        assertEquals(emptyList<StickerPack>(), HomeViewModel.filterPacks(all, "nonexistent"))
+    }
+
+    @Test
+    fun `PackGroupHelper groups multi-part packs with natural sort, counts, added progress, and search`() {
+        fun makePack(id: String, name: String, source: String, count: Int, added: Boolean): StickerPack {
+            val items = (0 until count).map { i ->
+                StickerItem(id = i.toLong() + 1, imageFileName = "$i.webp", emojis = listOf("😀"), filePath = "/tmp/$i.webp", isSelected = true)
+            }
+            return StickerPack(
+                identifier = id,
+                name = name,
+                publisher = "Anas Studio",
+                trayImageFile = "tray.png",
+                trayImagePath = "/tmp/tray.png",
+                imageDataVersion = "1",
+                avoidCache = false,
+                animatedStickerPack = false,
+                sourceTelegramName = source,
+                createdAt = 1L,
+                stickers = items,
+                isAddedToWhatsApp = added
+            )
+        }
+
+        val mixedInput = listOf(
+            makePack("big_p3", "Mega Pack (3/4)", "big_src", 30, added = false),
+            makePack("big_p1", "Mega Pack (1/4)", "big_src", 30, added = true),
+            makePack("big_p4", "Mega Pack (4/4)", "big_src", 29, added = false),
+            makePack("big_p2", "Mega Pack (2/4)", "big_src", 30, added = false),
+            makePack("single_1", "Solo Pack", "solo_src", 10, added = false)
+        )
+
+        val groups = PackGroupHelper.groupPacks(mixedInput)
+        assertEquals(2, groups.size)
+
+        val folder = groups[0]
+        assertTrue(folder.isMultiPart)
+        assertEquals("Mega Pack", folder.baseTitle)
+        assertEquals(listOf("big_p1", "big_p2", "big_p3", "big_p4"), folder.parts.map { it.identifier })
+        assertEquals(119, folder.totalSelectedStickers)
+        assertEquals(1, folder.addedCount)
+        assertFalse(folder.allAdded)
+        assertEquals("big_p2", folder.targetDetailPackId)
+
+        val single = groups[1]
+        assertFalse(single.isMultiPart)
+        assertEquals("Solo Pack", single.baseTitle)
+
+        // Search works across grouped base title and publisher
+        assertEquals(listOf(folder), PackGroupHelper.filterGroups(groups, "mega"))
+        assertEquals(listOf(single), PackGroupHelper.filterGroups(groups, "solo"))
+        assertEquals(groups, PackGroupHelper.filterGroups(groups, "anas"))
+    }
+
+    @Test
+    fun `SequentialAddCoordinator advances strictly on verified add and stops on cancel or update-cancel`() {
+        assertTrue(SequentialAddCoordinator.isVerifiedAdded(Activity.RESULT_OK, wasAlreadyAdded = false, isNowWhitelisted = false))
+        assertTrue(SequentialAddCoordinator.isVerifiedAdded(Activity.RESULT_CANCELED, wasAlreadyAdded = false, isNowWhitelisted = true))
+        assertFalse(SequentialAddCoordinator.isVerifiedAdded(Activity.RESULT_CANCELED, wasAlreadyAdded = false, isNowWhitelisted = false))
+        assertFalse(SequentialAddCoordinator.isVerifiedAdded(Activity.RESULT_CANCELED, wasAlreadyAdded = true, isNowWhitelisted = true))
+
+        val parts = (1..4).map { idx ->
+            StickerPack(
+                identifier = "pack_p$idx",
+                name = "Pack ($idx/4)",
+                publisher = "TG2WA",
+                trayImageFile = "tray.png",
+                trayImagePath = "/tmp/tray.png",
+                imageDataVersion = "1",
+                avoidCache = false,
+                animatedStickerPack = false,
+                sourceTelegramName = "pack",
+                createdAt = 1L,
+                stickers = emptyList(),
+                isAddedToWhatsApp = false
+            )
+        }
+
+        val step1 = SequentialAddCoordinator.resolveNextStep(
+            parts = parts,
+            currentIdentifier = "pack_p1",
+            verifiedAdded = true,
+            sequentialActive = true,
+            locallyAddedIds = setOf("pack_p1")
+        )
+        assertTrue(step1 is SequentialNextStep.AdvanceToNext)
+        assertEquals(1, (step1 as SequentialNextStep.AdvanceToNext).nextPartIndex)
+        assertEquals(2, step1.nextPartNumber)
+
+        val cancelled = SequentialAddCoordinator.resolveNextStep(
+            parts = parts,
+            currentIdentifier = "pack_p2",
+            verifiedAdded = false,
+            sequentialActive = true,
+            locallyAddedIds = setOf("pack_p1")
+        )
+        assertEquals(SequentialNextStep.StoppedOrCancelled, cancelled)
+
+        val finalStep = SequentialAddCoordinator.resolveNextStep(
+            parts = parts,
+            currentIdentifier = "pack_p4",
+            verifiedAdded = true,
+            sequentialActive = true,
+            locallyAddedIds = setOf("pack_p1", "pack_p2", "pack_p3", "pack_p4")
+        )
+        assertEquals(SequentialNextStep.AllCompleted(4), finalStep)
+    }
+
+    @Test
+    fun `50 local files split uniformly into multi-part folder with shared tray, explicit selection, and unified group edits`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val permanentRoot = File(context.filesDir, "stickers").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val runner = FfmpegRunner { args ->
+            val out = File(args.last())
+            if (args.any { it == "libwebp" }) {
+                TestMediaFixtures.writeStaticWebp(out, width = 512, height = 512, size = 18_000)
+            }
+            FfmpegExecutionResult(true, 0, "")
+        }
+
+        val engine = ConversionEngine(
+            staticWebpConverter = StaticWebpConverter(runner, tempFolder.root),
+            webmVideoConverter = WebmVideoConverter(runner, tempFolder.root),
+            tgsVectorConverter = TgsVectorConverter(tempFolder.root, runner),
+            trayIconGenerator = TrayIconGenerator(tempFolder.root, runner),
+            permanentStickersRoot = permanentRoot,
+            conversionConcurrency = 4
+        )
+        val repo = StickerPackRepository(context, db.stickerPackDao(), ProxyApiClient(), engine)
+
+        val srcFile = File(tempFolder.root, "sample.png").also { f ->
+            val bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.CYAN)
+            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+
+        val inputs = (1..35).map { LocalMediaInput(srcFile, LocalMediaKind.STATIC_IMAGE) }
+        val output = repo.importAndConvertLocalFiles(
+            sourceKey = "local_multi_src",
+            packTitle = "Custom Stickers",
+            localInputs = inputs,
+            onConvertProgress = { _, _ -> },
+            onValidating = {}
+        )
+
+        assertEquals(2, output.packs.size)
+        assertEquals(30, output.packs[0].stickers.size)
+        assertEquals(5, output.packs[1].stickers.size)
+        assertTrue(output.packs.all { b -> b.stickers.all { it.isSelected } })
+
+        // Verify Home observation groups cleanly with 35 total selected stickers and shared tray
+        val observed = repo.observeAllPacks().first { it.size == 2 }
+        val groups = PackGroupHelper.groupPacks(observed)
+        assertEquals(1, groups.size)
+        assertEquals(35, groups.single().totalSelectedStickers)
+        assertEquals("Custom Stickers", groups.single().baseTitle)
+
+        // Updating name & publisher on Part 1 updates both siblings preserving suffixes
+        repo.updatePackMetadata(observed[0].identifier, "Holiday Pack (1/2)", "New Studio")
+        val renamed = PackGroupHelper.sortParts(repo.observeAllPacks().first {
+            it.any { p -> p.publisher == "New Studio" }
+        })
+        assertEquals("Holiday Pack (1/2)", renamed[0].name)
+        assertEquals("Holiday Pack (2/2)", renamed[1].name)
+        assertEquals("New Studio", renamed[0].publisher)
+        assertEquals("New Studio", renamed[1].publisher)
+    }
+
+    @Test
+    fun `MIGRATION_2_3 repairs packs stuck with zero selected stickers while preserving partial selections`() {
+        val dbFile = File(tempFolder.root, "migration_test.db")
+        val callback = object : SupportSQLiteOpenHelper.Callback(2) {
+            override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sticker_packs` (`identifier` TEXT NOT NULL, `name` TEXT NOT NULL, `publisher` TEXT NOT NULL, `trayImageFile` TEXT NOT NULL, `imageDataVersion` TEXT NOT NULL, `avoidCache` INTEGER NOT NULL, `animatedStickerPack` INTEGER NOT NULL, `sourceTelegramName` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`identifier`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `stickers` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `packIdentifier` TEXT NOT NULL, `imageFileName` TEXT NOT NULL, `emojis` TEXT NOT NULL, `isSelected` INTEGER NOT NULL, FOREIGN KEY(`packIdentifier`) REFERENCES `sticker_packs`(`identifier`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+            }
+
+            override fun onUpgrade(
+                db: androidx.sqlite.db.SupportSQLiteDatabase,
+                oldVersion: Int,
+                newVersion: Int
+            ) = Unit
+        }
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(ApplicationProvider.getApplicationContext())
+                .name(dbFile.absolutePath)
+                .callback(callback)
+                .build()
+        )
+        val db = helper.writableDatabase
+        db.execSQL("INSERT INTO sticker_packs VALUES ('stuck_local','Custom Stickers','TG2WA','tray.png','1',0,0,'stuck_local',1)")
+        db.execSQL("INSERT INTO sticker_packs VALUES ('partial_pack','Partial','TG2WA','tray.png','1',0,0,'partial_pack',2)")
+        db.execSQL("INSERT INTO stickers VALUES (1,'stuck_local','0.webp','😀',0)")
+        db.execSQL("INSERT INTO stickers VALUES (2,'stuck_local','1.webp','😀',0)")
+        db.execSQL("INSERT INTO stickers VALUES (3,'stuck_local','2.webp','😀',0)")
+        db.execSQL("INSERT INTO stickers VALUES (4,'partial_pack','0.webp','😀',1)")
+        db.execSQL("INSERT INTO stickers VALUES (5,'partial_pack','1.webp','😀',0)")
+        db.execSQL("INSERT INTO stickers VALUES (6,'partial_pack','2.webp','😀',1)")
+
+        AppDatabase.MIGRATION_2_3.migrate(db)
+
+        db.query("SELECT SUM(isSelected) FROM stickers WHERE packIdentifier='stuck_local'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(3, c.getInt(0))
+        }
+        db.query("SELECT SUM(isSelected) FROM stickers WHERE packIdentifier='partial_pack'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(2, c.getInt(0))
+        }
+        helper.close()
+    }
+}

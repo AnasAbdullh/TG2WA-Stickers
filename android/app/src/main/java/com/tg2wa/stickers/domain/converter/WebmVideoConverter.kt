@@ -21,10 +21,17 @@ class WebmVideoConverter(
 ) : StickerConverter {
 
     override suspend fun convert(inputFile: File, outputFile: File): Result<File> =
+        convert(inputFile, outputFile, forceVp9Decoder = true)
+
+    suspend fun convert(
+        inputFile: File,
+        outputFile: File,
+        forceVp9Decoder: Boolean
+    ): Result<File> =
         withContext(Dispatchers.Default) {
             runCatching {
                 if (!inputFile.exists() || inputFile.length() == 0L) {
-                    error("Input .webm file missing: ${inputFile.name}")
+                    error("Input animated/video file missing: ${inputFile.name}")
                 }
                 outputFile.parentFile?.mkdirs()
 
@@ -36,7 +43,13 @@ class WebmVideoConverter(
                     if (outputFile.exists()) outputFile.delete()
 
                     val execResult = FfmpegWebpCodec.executeWithAnimFallback(ffmpegRunner) { codec ->
-                        buildFfmpegArgs(inputFile, outputFile, pass, codec = codec)
+                        buildFfmpegArgs(
+                            inputFile = inputFile,
+                            outputFile = outputFile,
+                            pass = pass,
+                            codec = codec,
+                            forceVp9Decoder = forceVp9Decoder
+                        )
                     }
                     if (!execResult.isSuccess) {
                         sawMissingAnimationOrDecodeError = true
@@ -206,18 +219,21 @@ class WebmVideoConverter(
         inputFile: File,
         outputFile: File,
         pass: CompressionPass,
-        codec: String = FfmpegWebpCodec.PREFERRED_ANIM_CODEC
+        codec: String = FfmpegWebpCodec.PREFERRED_ANIM_CODEC,
+        forceVp9Decoder: Boolean = true
     ): Array<String> {
         val s = pass.renderScale
         val filtergraph =
             "fps=${pass.fps},format=rgba,scale=$s:$s:force_original_aspect_ratio=decrease," +
                 "pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
 
-        // CRITICAL: -c:v libvpx-vp9 MUST precede -i <input.webm> to decode VP9 alpha channel,
-        // and -fps_mode cfr ensures constant >=8ms frame durations for WhatsApp.
-        return arrayOf(
-            "-y",
-            "-c:v", "libvpx-vp9",
+        // For VP9 .webm stickers, -c:v libvpx-vp9 before -i enables VP9 alpha decoding;
+        // for local MP4/GIF/WebP files, let FFmpeg auto-select the input decoder.
+        val args = mutableListOf("-y")
+        if (forceVp9Decoder) {
+            args += listOf("-c:v", "libvpx-vp9")
+        }
+        args += listOf(
             "-i", inputFile.absolutePath,
             "-t", String.format(Locale.US, "%.1f", pass.maxDurationSeconds),
             "-vf", filtergraph,
@@ -230,6 +246,7 @@ class WebmVideoConverter(
             "-fps_mode", "cfr",
             outputFile.absolutePath
         )
+        return args.toTypedArray()
     }
 
     companion object {

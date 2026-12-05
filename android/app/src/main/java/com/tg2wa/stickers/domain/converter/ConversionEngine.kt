@@ -40,7 +40,8 @@ data class ConversionOutput(
 
 private data class ConvertedStickerItem(
     val originalIndex: Int,
-    val source: DownloadedSticker,
+    val emoji: String?,
+    val sourceFile: File,
     val convertedFile: File,
     val isAnimated: Boolean
 )
@@ -113,7 +114,8 @@ class ConversionEngine(
                             if (saved != null && isValidStickerOutput(saved, targetAnimated)) {
                                 ConvertedStickerItem(
                                     originalIndex = index,
-                                    source = downloaded,
+                                    emoji = downloaded.dto.emoji,
+                                    sourceFile = downloaded.file,
                                     convertedFile = saved,
                                     isAnimated = targetAnimated
                                 )
@@ -129,7 +131,7 @@ class ConversionEngine(
             onValidating()
 
             val validItems = convertedResults.filterNotNull().sortedBy { it.originalIndex }.toMutableList()
-            var skippedCount = downloadedFailedCount + (downloadedStickers.size - validItems.size)
+            val skippedCount = downloadedFailedCount + (downloadedStickers.size - validItems.size)
 
             // Rescue 1-2 surviving static stickers if animated stickers also survived conversion
             val survivingAnimCount = validItems.count { it.isAnimated }
@@ -139,7 +141,7 @@ class ConversionEngine(
                     val item = validItems[idx]
                     val promotedFile = File(rawStagingDir, "${item.originalIndex}_anim.webp")
                     val promoted = staticWebpConverter
-                        .convertToSingleFrameAnimatedWebp(item.source.file, promotedFile)
+                        .convertToSingleFrameAnimatedWebp(item.sourceFile, promotedFile)
                         .getOrNull()
                     if (promoted != null && isValidStickerOutput(promoted, isAnimatedPack = true)) {
                         item.convertedFile.delete()
@@ -150,111 +152,15 @@ class ConversionEngine(
                 }
             }
 
-            val candidates = validItems.map { item ->
-                SplitCandidate(
-                    isAnimated = item.isAnimated,
-                    payload = item
-                )
-            }
-
-            val splitResult = PackSplitter.split(
+            packageValidatedItems(
                 tgName = tgName,
                 tgTitle = tgTitle,
-                items = candidates,
-                promoteMinorStaticToAnimated = false
-            )
-
-            if (splitResult.chunks.isEmpty()) {
-                val tooFew = splitResult.rejected.any { it.reason == SplitRejectionReason.TOO_FEW_STICKERS }
-                if (tooFew) {
-                    error("WhatsApp requires at least 3 valid stickers of the same type (static or animated) per pack.")
-                } else {
-                    error("Conversion failed: fewer than 3 valid WhatsApp-compliant stickers remained.")
-                }
-            }
-
-            val safePublisher = publisher.trim().ifEmpty { DEFAULT_PUBLISHER }.take(PackSplitter.MAX_IDENTIFIER_LENGTH)
-            val createdBundles = mutableListOf<ConvertedPackBundle>()
-
-            for (chunk in splitResult.chunks) {
-                coroutineContext.ensureActive()
-                val packStageDir = File(packsStagingDir, chunk.identifier).apply { mkdirs() }
-                val stickerEntities = mutableListOf<StickerEntity>()
-                var firstStickerFile: File? = null
-
-                chunk.items.forEachIndexed { outIndex, candidate ->
-                    val convertedItem = candidate.payload
-                    val outName = "$outIndex.webp"
-                    val targetFile = File(packStageDir, outName)
-                    if (!convertedItem.convertedFile.renameTo(targetFile)) {
-                        convertedItem.convertedFile.copyTo(targetFile, overwrite = true)
-                        convertedItem.convertedFile.delete()
-                    }
-                    if (firstStickerFile == null) {
-                        firstStickerFile = targetFile
-                    }
-                    val webpInfo = WebpInspector.inspectWebp(targetFile)
-                    val emojis = sanitizeEmojis(convertedItem.source.dto.emoji)
-                    AppLog.d(
-                        "TG2WA_WA",
-                        "Pack ${chunk.identifier} sticker $outName: size=${targetFile.length()}B " +
-                            "dim=${webpInfo?.width}x${webpInfo?.height} anim=${webpInfo?.isAnimated} " +
-                            "hasAnim=${webpInfo?.hasAnimChunk} frames=${webpInfo?.frameCount} " +
-                            "minDur=${webpInfo?.minFrameDurationMs}ms totalDur=${webpInfo?.totalDurationMs}ms " +
-                            "loop=${webpInfo?.loopCount} emojis=$emojis"
-                    )
-                    stickerEntities += StickerEntity(
-                        packIdentifier = chunk.identifier,
-                        imageFileName = outName,
-                        emojis = emojis
-                    )
-                }
-
-                val trayFile = trayIconGenerator.generate(
-                    firstStickerFile = firstStickerFile!!,
-                    isAnimated = chunk.animatedStickerPack,
-                    outputDir = packStageDir
-                ).getOrThrow()
-                val trayPng = WebpInspector.inspectPng(trayFile)
-                AppLog.d(
-                    "TG2WA_WA",
-                    "Pack ${chunk.identifier} tray=${trayFile.name} size=${trayFile.length()}B " +
-                        "dim=${trayPng?.width}x${trayPng?.height}"
-                )
-
-                val packEntity = StickerPackEntity(
-                    identifier = chunk.identifier,
-                    name = chunk.name.take(PackSplitter.MAX_IDENTIFIER_LENGTH),
-                    publisher = safePublisher,
-                    trayImageFile = trayFile.name,
-                    imageDataVersion = "1",
-                    avoidCache = false,
-                    animatedStickerPack = chunk.animatedStickerPack,
-                    sourceTelegramName = tgName
-                )
-                createdBundles += ConvertedPackBundle(
-                    pack = packEntity,
-                    stickers = stickerEntities,
-                    stagedDir = packStageDir
-                )
-            }
-
-            val warnings = buildList {
-                if (skippedCount > 0) {
-                    add("$skippedCount sticker(s) skipped because they failed download, exceeded WhatsApp limits, or were invalid.")
-                }
-                if (splitResult.rejected.isNotEmpty()) {
-                    val rejectedTotal = splitResult.rejected.sumOf { it.items.size }
-                    add("$rejectedTotal sticker(s) excluded because WhatsApp requires at least 3 stickers per static/animated pack.")
-                }
-            }.takeIf { it.isNotEmpty() }?.joinToString(" ")
-
-            rawStagingDir.deleteRecursively()
-            ConversionOutput(
-                packs = createdBundles,
+                validItems = validItems,
                 skippedCount = skippedCount,
-                warningMessage = warnings,
-                stagingRoot = stagingRoot
+                publisher = publisher,
+                stagingRoot = stagingRoot,
+                rawStagingDir = rawStagingDir,
+                packsStagingDir = packsStagingDir
             )
         } catch (ce: CancellationException) {
             stagingRoot.deleteRecursively()
@@ -263,6 +169,257 @@ class ConversionEngine(
             stagingRoot.deleteRecursively()
             throw t
         }
+    }
+
+    suspend fun convertAndPackageLocal(
+        sourceKey: String,
+        packTitle: String,
+        localInputs: List<LocalMediaInput>,
+        publisher: String = DEFAULT_PUBLISHER,
+        onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
+        onValidating: suspend () -> Unit
+    ): ConversionOutput = withContext(Dispatchers.Default) {
+        if (localInputs.isEmpty()) {
+            error("No convertible local media files selected.")
+        }
+
+        val stagingRoot = File(permanentStickersRoot, ".staging_${UUID.randomUUID()}").apply {
+            mkdirs()
+        }
+        val rawStagingDir = File(stagingRoot, "raw").apply { mkdirs() }
+        val packsStagingDir = File(stagingRoot, "packs").apply { mkdirs() }
+
+        try {
+            val totalToConvert = localInputs.size
+            val convertedCounter = AtomicInteger(0)
+            val progressMutex = Mutex()
+            val semaphore = Semaphore(conversionConcurrency.coerceAtLeast(1))
+
+            val convertedResults = coroutineScope {
+                localInputs.mapIndexed { index, input ->
+                    async {
+                        semaphore.withPermit {
+                            coroutineContext.ensureActive()
+                            val stagedOutput = File(rawStagingDir, "$index.webp")
+                            val targetAnimated = input.kind.isAnimated
+
+                            val result = when (input.kind) {
+                                LocalMediaKind.STATIC_IMAGE ->
+                                    staticWebpConverter.convert(input.file, stagedOutput)
+
+                                LocalMediaKind.ANIMATED_WEBP -> {
+                                    if (WhatsAppValidationSpec.isValidAnimatedSticker(input.file)) {
+                                        runCatching {
+                                            input.file.copyTo(stagedOutput, overwrite = true)
+                                            stagedOutput
+                                        }
+                                    } else {
+                                        webmVideoConverter.convert(input.file, stagedOutput, forceVp9Decoder = false)
+                                    }
+                                }
+
+                                LocalMediaKind.ANIMATED_GIF, LocalMediaKind.VIDEO_MP4 ->
+                                    webmVideoConverter.convert(input.file, stagedOutput, forceVp9Decoder = false)
+
+                                LocalMediaKind.VIDEO_WEBM -> {
+                                    val vp9 = webmVideoConverter.convert(input.file, stagedOutput, forceVp9Decoder = true)
+                                    if (vp9.isSuccess) vp9 else webmVideoConverter.convert(input.file, stagedOutput, forceVp9Decoder = false)
+                                }
+
+                                LocalMediaKind.UNSUPPORTED ->
+                                    Result.failure(IllegalStateException("Unsupported file: ${input.file.name}"))
+                            }
+
+                            val done = convertedCounter.incrementAndGet()
+                            progressMutex.withLock {
+                                onConvertProgress(done, totalToConvert)
+                            }
+
+                            val saved = result.getOrNull()
+                            if (saved != null && isValidStickerOutput(saved, targetAnimated)) {
+                                ConvertedStickerItem(
+                                    originalIndex = index,
+                                    emoji = input.emoji,
+                                    sourceFile = input.file,
+                                    convertedFile = saved,
+                                    isAnimated = targetAnimated
+                                )
+                            } else {
+                                stagedOutput.delete()
+                                null
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            onValidating()
+
+            val validItems = convertedResults.filterNotNull().sortedBy { it.originalIndex }
+            val skippedCount = localInputs.size - validItems.size
+
+            packageValidatedItems(
+                tgName = sourceKey,
+                tgTitle = packTitle,
+                validItems = validItems,
+                skippedCount = skippedCount,
+                publisher = publisher,
+                stagingRoot = stagingRoot,
+                rawStagingDir = rawStagingDir,
+                packsStagingDir = packsStagingDir
+            )
+        } catch (ce: CancellationException) {
+            stagingRoot.deleteRecursively()
+            throw ce
+        } catch (t: Throwable) {
+            stagingRoot.deleteRecursively()
+            throw t
+        }
+    }
+
+    suspend fun generateTrayIconFile(
+        sourceFile: File,
+        isAnimated: Boolean,
+        outputFile: File
+    ): Result<File> = trayIconGenerator.generateToFile(
+        sourceFile = sourceFile,
+        isAnimated = isAnimated,
+        outputFile = outputFile
+    )
+
+    private suspend fun packageValidatedItems(
+        tgName: String,
+        tgTitle: String,
+        validItems: List<ConvertedStickerItem>,
+        skippedCount: Int,
+        publisher: String,
+        stagingRoot: File,
+        rawStagingDir: File,
+        packsStagingDir: File
+    ): ConversionOutput {
+        val candidates = validItems.map { item ->
+            SplitCandidate(
+                isAnimated = item.isAnimated,
+                payload = item
+            )
+        }
+
+        val splitResult = PackSplitter.split(
+            tgName = tgName,
+            tgTitle = tgTitle,
+            items = candidates,
+            promoteMinorStaticToAnimated = false
+        )
+
+        if (splitResult.chunks.isEmpty()) {
+            val tooFew = splitResult.rejected.any { it.reason == SplitRejectionReason.TOO_FEW_STICKERS }
+            if (tooFew) {
+                error("WhatsApp requires at least 3 valid stickers of the same type (static or animated) per pack.")
+            } else {
+                error("Conversion failed: fewer than 3 valid WhatsApp-compliant stickers remained.")
+            }
+        }
+
+        val safePublisher = publisher.trim().ifEmpty { DEFAULT_PUBLISHER }.take(PackSplitter.MAX_IDENTIFIER_LENGTH)
+        val createdBundles = mutableListOf<ConvertedPackBundle>()
+
+        for (chunk in splitResult.chunks) {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            val packStageDir = File(packsStagingDir, chunk.identifier).apply { mkdirs() }
+            val stickerEntities = mutableListOf<StickerEntity>()
+            var firstStickerFile: File? = null
+
+            chunk.items.forEachIndexed { outIndex, candidate ->
+                val convertedItem = candidate.payload
+                val outName = "$outIndex.webp"
+                val targetFile = File(packStageDir, outName)
+                if (!convertedItem.convertedFile.renameTo(targetFile)) {
+                    convertedItem.convertedFile.copyTo(targetFile, overwrite = true)
+                    convertedItem.convertedFile.delete()
+                }
+                if (firstStickerFile == null) {
+                    firstStickerFile = targetFile
+                }
+                val webpInfo = WebpInspector.inspectWebp(targetFile)
+                val emojis = sanitizeEmojis(convertedItem.emoji)
+                AppLog.d(
+                    "TG2WA_WA",
+                    "Pack ${chunk.identifier} sticker $outName: size=${targetFile.length()}B " +
+                        "dim=${webpInfo?.width}x${webpInfo?.height} anim=${webpInfo?.isAnimated} " +
+                        "hasAnim=${webpInfo?.hasAnimChunk} frames=${webpInfo?.frameCount} " +
+                        "minDur=${webpInfo?.minFrameDurationMs}ms totalDur=${webpInfo?.totalDurationMs}ms " +
+                        "loop=${webpInfo?.loopCount} emojis=$emojis"
+                )
+                stickerEntities += StickerEntity(
+                    packIdentifier = chunk.identifier,
+                    imageFileName = outName,
+                    emojis = emojis,
+                    isSelected = outIndex < PackSplitter.MAX_PACK_SIZE
+                )
+            }
+
+            val trayFile = if (createdBundles.isEmpty()) {
+                trayIconGenerator.generate(
+                    firstStickerFile = firstStickerFile!!,
+                    isAnimated = chunk.animatedStickerPack,
+                    outputDir = packStageDir
+                ).getOrThrow()
+            } else {
+                val primaryBundle = createdBundles.first()
+                val sourceTray = File(primaryBundle.stagedDir, primaryBundle.pack.trayImageFile)
+                val siblingTray = File(packStageDir, primaryBundle.pack.trayImageFile)
+                if (sourceTray.exists()) {
+                    sourceTray.copyTo(siblingTray, overwrite = true)
+                    siblingTray
+                } else {
+                    trayIconGenerator.generate(
+                        firstStickerFile = firstStickerFile!!,
+                        isAnimated = chunk.animatedStickerPack,
+                        outputDir = packStageDir
+                    ).getOrThrow()
+                }
+            }
+            val trayPng = WebpInspector.inspectPng(trayFile)
+            AppLog.d(
+                "TG2WA_WA",
+                "Pack ${chunk.identifier} tray=${trayFile.name} size=${trayFile.length()}B " +
+                    "dim=${trayPng?.width}x${trayPng?.height}"
+            )
+
+            val packEntity = StickerPackEntity(
+                identifier = chunk.identifier,
+                name = chunk.name.take(PackSplitter.MAX_IDENTIFIER_LENGTH),
+                publisher = safePublisher,
+                trayImageFile = trayFile.name,
+                imageDataVersion = "1",
+                avoidCache = false,
+                animatedStickerPack = chunk.animatedStickerPack,
+                sourceTelegramName = tgName
+            )
+            createdBundles += ConvertedPackBundle(
+                pack = packEntity,
+                stickers = stickerEntities,
+                stagedDir = packStageDir
+            )
+        }
+
+        val warnings = buildList {
+            if (skippedCount > 0) {
+                add("$skippedCount item(s) skipped because they failed conversion, exceeded WhatsApp limits, or were unsupported.")
+            }
+            if (splitResult.rejected.isNotEmpty()) {
+                val rejectedTotal = splitResult.rejected.sumOf { it.items.size }
+                add("$rejectedTotal item(s) excluded because WhatsApp requires at least 3 stickers per static/animated pack.")
+            }
+        }.takeIf { it.isNotEmpty() }?.joinToString(" ")
+
+        rawStagingDir.deleteRecursively()
+        return ConversionOutput(
+            packs = createdBundles,
+            skippedCount = skippedCount,
+            warningMessage = warnings,
+            stagingRoot = stagingRoot
+        )
     }
 
     private fun isValidStickerOutput(file: File, isAnimatedPack: Boolean): Boolean =

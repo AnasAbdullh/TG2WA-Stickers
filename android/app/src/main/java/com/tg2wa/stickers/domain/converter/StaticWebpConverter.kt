@@ -4,12 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import kotlin.math.min
 
 class StaticWebpConverter(
@@ -25,7 +27,7 @@ class StaticWebpConverter(
                 }
                 outputFile.parentFile?.mkdirs()
 
-                val decoded = BitmapFactory.decodeFile(inputFile.absolutePath)
+                val decoded = decodeStaticBitmap(inputFile)
                     ?: error("Failed to decode static sticker: ${inputFile.name}")
 
                 val canvasBitmap = renderCenteredOn512Canvas(decoded)
@@ -52,6 +54,29 @@ class StaticWebpConverter(
                         ) {
                             encodedOk = true
                             break
+                        }
+                    }
+
+                    if (!encodedOk && !WhatsAppValidationSpec.isValidStaticSticker(outputFile)) {
+                        val fallbackPng = File(
+                            tempRootDir?.apply { mkdirs() } ?: outputFile.parentFile!!,
+                            "static_fb_${UUID.randomUUID()}.png"
+                        )
+                        try {
+                            fallbackPng.outputStream().use { canvasBitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            val fbRes = ffmpegRunner.execute(
+                                arrayOf(
+                                    "-y",
+                                    "-i", fallbackPng.absolutePath,
+                                    "-c:v", "libwebp",
+                                    "-lossless", "0",
+                                    "-q:v", "80",
+                                    outputFile.absolutePath
+                                )
+                            )
+                            encodedOk = fbRes.isSuccess && WhatsAppValidationSpec.isValidStaticSticker(outputFile)
+                        } finally {
+                            fallbackPng.delete()
                         }
                     }
 
@@ -104,6 +129,19 @@ class StaticWebpConverter(
                 outputFile
             }
         }
+
+    private fun decodeStaticBitmap(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decoded = runCatching {
+                val source = ImageDecoder.createSource(file)
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        return BitmapFactory.decodeFile(file.absolutePath)
+    }
 
     companion object {
         fun renderCenteredOn512Canvas(source: Bitmap): Bitmap {

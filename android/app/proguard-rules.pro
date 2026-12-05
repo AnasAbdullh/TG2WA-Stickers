@@ -12,9 +12,11 @@
 
 # Sticker pack data models, JSON DTOs & Room entities
 -keep class com.tg2wa.stickers.data.remote.dto.** { *; }
+-keep class com.tg2wa.stickers.data.backup.** { *; }
 -keep class com.tg2wa.stickers.domain.model.** { *; }
 -keep class com.tg2wa.stickers.data.local.** { *; }
 -keep class com.tg2wa.stickers.update.** { *; }
+-keep class com.tg2wa.stickers.reporting.** { *; }
 
 # Kotlinx Serialization runtime & generated serializers
 -keepattributes SourceFile,LineNumberTable

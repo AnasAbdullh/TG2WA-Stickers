@@ -9,6 +9,10 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test/server.test.mjs"
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.2",
+    "sharp": "^0.35.6"
   }
 }
