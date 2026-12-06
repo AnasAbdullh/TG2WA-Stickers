@@ -13,5 +13,6 @@ data class StickerPackEntity(
     val avoidCache: Boolean = false,
     val animatedStickerPack: Boolean,
     val sourceTelegramName: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val hasPendingChanges: Boolean = false
 )

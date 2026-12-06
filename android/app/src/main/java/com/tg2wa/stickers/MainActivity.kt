@@ -23,6 +23,7 @@ import androidx.navigation.navArgument
 import com.tg2wa.stickers.data.remote.ProxyApiClient
 import com.tg2wa.stickers.ui.detail.PackDetailScreen
 import com.tg2wa.stickers.ui.detail.PackDetailViewModel
+import com.tg2wa.stickers.ui.home.AdvancedSettingsScreen
 import com.tg2wa.stickers.ui.home.HomeScreen
 import com.tg2wa.stickers.ui.home.HomeViewModel
 import com.tg2wa.stickers.ui.theme.TG2WATheme
@@ -125,7 +126,20 @@ private fun TG2WANavHost(
                 onOpenPackDetail = { packId ->
                     val encoded = Uri.encode(packId)
                     navController.navigate("detail/$encoded")
+                },
+                onOpenAdvancedSettings = {
+                    navController.navigate("advanced_settings")
                 }
+            )
+        }
+
+        composable("advanced_settings") {
+            LaunchedEffect(Unit) {
+                homeViewModel.recordScreenChange("AdvancedSettings")
+            }
+            AdvancedSettingsScreen(
+                viewModel = homeViewModel,
+                onBack = { navController.popBackStack() }
             )
         }
 
@@ -138,6 +152,7 @@ private fun TG2WANavHost(
             val detailViewModel: PackDetailViewModel = viewModel()
 
             LaunchedEffect(packId) {
+                homeViewModel.recordScreenChange("PackDetail")
                 detailViewModel.selectPack(packId)
             }
 

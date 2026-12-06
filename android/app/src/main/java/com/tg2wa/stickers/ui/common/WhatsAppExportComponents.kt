@@ -32,6 +32,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
 import com.tg2wa.stickers.util.AppLog
 import com.tg2wa.stickers.whatsapp.StickerContentProvider
@@ -84,6 +85,7 @@ fun rememberWhatsAppExportController(
                     StickerContentProvider.WA_LOG_TAG,
                     "Export result: ValidationError pack=${launchedPack?.identifier} msg=${parsed.message}"
                 )
+                CrashReportManager.recordDiagnostic("wa: validation_error (${parsed.message.take(80)})")
                 validationErrorDialog = parsed.message
                 onCancelled()
             }
@@ -107,8 +109,12 @@ fun rememberWhatsAppExportController(
                             "wasAdded=$wasAdded nowWhitelisted=$isNowWhitelisted verified=$verified"
                     )
                     if (verified) {
+                        CrashReportManager.recordDiagnostic(
+                            "wa: ${if (wasAdded) "updated" else "added"} (target=${chosenTarget ?: "default"})"
+                        )
                         onAdded(launchedPack, chosenTarget)
                     } else {
+                        CrashReportManager.recordDiagnostic("wa: cancelled")
                         onCancelled()
                     }
                 }

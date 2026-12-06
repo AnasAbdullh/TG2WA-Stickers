@@ -71,7 +71,7 @@ interface StickerPackDao {
     suspend fun setSelectedStickersForPack(packIdentifier: String, selectedIds: List<Long>)
 
     @Query(
-        "UPDATE sticker_packs SET trayImageFile = :trayImageFile, imageDataVersion = :imageDataVersion WHERE identifier = :identifier"
+        "UPDATE sticker_packs SET trayImageFile = :trayImageFile, imageDataVersion = :imageDataVersion, hasPendingChanges = 1 WHERE identifier = :identifier"
     )
     suspend fun updatePackTrayIcon(
         identifier: String,
@@ -79,8 +79,11 @@ interface StickerPackDao {
         imageDataVersion: String
     )
 
-    @Query("UPDATE sticker_packs SET imageDataVersion = :imageDataVersion WHERE identifier = :identifier")
+    @Query("UPDATE sticker_packs SET imageDataVersion = :imageDataVersion, hasPendingChanges = 1 WHERE identifier = :identifier")
     suspend fun updatePackVersion(identifier: String, imageDataVersion: String)
+
+    @Query("UPDATE sticker_packs SET hasPendingChanges = 0 WHERE identifier = :identifier")
+    suspend fun markPackSynced(identifier: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPack(pack: StickerPackEntity)
@@ -99,7 +102,7 @@ interface StickerPackDao {
     }
 
     @Query(
-        "UPDATE sticker_packs SET name = :name, publisher = :publisher, imageDataVersion = :imageDataVersion WHERE identifier = :identifier"
+        "UPDATE sticker_packs SET name = :name, publisher = :publisher, imageDataVersion = :imageDataVersion, hasPendingChanges = 1 WHERE identifier = :identifier"
     )
     suspend fun updatePackMetadata(
         identifier: String,

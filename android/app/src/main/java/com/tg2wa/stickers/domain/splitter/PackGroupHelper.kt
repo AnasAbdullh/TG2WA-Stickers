@@ -1,5 +1,6 @@
 package com.tg2wa.stickers.domain.splitter
 
+import com.tg2wa.stickers.domain.model.PackActionMode
 import com.tg2wa.stickers.domain.model.StickerPack
 
 data class PackGroupUiModel(
@@ -13,10 +14,18 @@ data class PackGroupUiModel(
     val addedCount: Int,
     val isMultiPart: Boolean,
     val hasAnimated: Boolean,
-    val hasStatic: Boolean
+    val hasStatic: Boolean,
+    val hasPendingChanges: Boolean = false
 ) {
     val allAdded: Boolean
         get() = parts.isNotEmpty() && addedCount == parts.size
+
+    val actionMode: PackActionMode
+        get() = when {
+            !allAdded -> PackActionMode.ADD
+            hasPendingChanges -> PackActionMode.UPDATE
+            else -> PackActionMode.OPEN
+        }
 
     val targetDetailPackId: String
         get() = (firstUnaddedPart ?: primaryPart).identifier
@@ -82,6 +91,7 @@ object PackGroupHelper {
             val totalSelected = sortedParts.sumOf { it.displayStickerCount }
             val hasAnimated = sortedParts.any { it.animatedStickerPack }
             val hasStatic = sortedParts.any { !it.animatedStickerPack }
+            val hasPendingChanges = sortedParts.any { it.isAddedToWhatsApp && it.hasPendingChanges }
 
             PackGroupUiModel(
                 groupKey = key,
@@ -94,7 +104,8 @@ object PackGroupHelper {
                 addedCount = addedCount,
                 isMultiPart = sortedParts.size > 1,
                 hasAnimated = hasAnimated,
-                hasStatic = hasStatic
+                hasStatic = hasStatic,
+                hasPendingChanges = hasPendingChanges
             )
         }
     }

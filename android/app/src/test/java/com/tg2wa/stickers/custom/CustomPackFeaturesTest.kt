@@ -33,6 +33,7 @@ import com.tg2wa.stickers.domain.converter.TrayIconGenerator
 import com.tg2wa.stickers.domain.converter.WebmVideoConverter
 import com.tg2wa.stickers.domain.converter.WebpInspector
 import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
+import com.tg2wa.stickers.domain.model.PackActionMode
 import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
@@ -40,6 +41,10 @@ import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
 import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
 import com.tg2wa.stickers.ui.detail.SequentialNextStep
 import com.tg2wa.stickers.ui.home.HomeViewModel
+import com.tg2wa.stickers.ui.home.InlineUpdateState
+import com.tg2wa.stickers.ui.home.PackFilter
+import com.tg2wa.stickers.update.LatestReleaseInfo
+import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.IncomingShareAction
 import com.tg2wa.stickers.util.ShareIntentParser
 import kotlinx.coroutines.Dispatchers
@@ -637,5 +642,148 @@ class CustomPackFeaturesTest {
             assertEquals(2, c.getInt(0))
         }
         helper.close()
+    }
+
+    @Test
+    fun `actionMode resolves ADD vs OPEN vs UPDATE based on isAddedToWhatsApp and hasPendingChanges`() = runBlocking {
+        val unadded = StickerPack(
+            identifier = "pack_a",
+            name = "Pack A",
+            publisher = "TG2WA",
+            trayImageFile = "tray.png",
+            trayImagePath = "/tmp/tray.png",
+            imageDataVersion = "1",
+            avoidCache = false,
+            animatedStickerPack = false,
+            sourceTelegramName = "pack_a",
+            createdAt = 1L,
+            stickers = emptyList(),
+            isAddedToWhatsApp = false,
+            hasPendingChanges = false
+        )
+        assertEquals(PackActionMode.ADD, unadded.actionMode)
+
+        val addedUnmodified = unadded.copy(isAddedToWhatsApp = true, hasPendingChanges = false)
+        assertEquals(PackActionMode.OPEN, addedUnmodified.actionMode)
+
+        val addedModified = unadded.copy(isAddedToWhatsApp = true, hasPendingChanges = true)
+        assertEquals(PackActionMode.UPDATE, addedModified.actionMode)
+
+        // Multi-part partial addition stays ADD until all parts are added
+        val part1Added = addedUnmodified.copy(identifier = "multi_p1", sourceTelegramName = "multi")
+        val part2Unadded = unadded.copy(identifier = "multi_p2", sourceTelegramName = "multi")
+        val partialGroup = PackGroupHelper.groupPacks(listOf(part1Added, part2Unadded)).single()
+        assertFalse(partialGroup.allAdded)
+        assertEquals(PackActionMode.ADD, partialGroup.actionMode)
+
+        // Multi-part all added & unmodified -> OPEN; if one part has pending changes -> UPDATE
+        val part2Added = part2Unadded.copy(isAddedToWhatsApp = true, hasPendingChanges = false)
+        val allSyncedGroup = PackGroupHelper.groupPacks(listOf(part1Added, part2Added)).single()
+        assertTrue(allSyncedGroup.allAdded)
+        assertEquals(PackActionMode.OPEN, allSyncedGroup.actionMode)
+
+        val part2Dirty = part2Added.copy(hasPendingChanges = true)
+        val dirtyGroup = PackGroupHelper.groupPacks(listOf(part1Added, part2Dirty)).single()
+        assertEquals(PackActionMode.UPDATE, dirtyGroup.actionMode)
+    }
+
+    @Test
+    fun `repository sets hasPendingChanges on edits and clears it on markPackSyncedWithWhatsApp`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = StickerPackRepository(
+            context = context,
+            dao = db.stickerPackDao(),
+            apiClient = ProxyApiClient(),
+            conversionEngine = createEngine(tempFolder.newFolder("stickers_sync"))
+        )
+        val pack = StickerPackEntity(
+            identifier = "sync_pack",
+            name = "Sync Pack",
+            publisher = "TG2WA",
+            trayImageFile = "tray.png",
+            animatedStickerPack = false,
+            sourceTelegramName = "sync_pack"
+        )
+        val stickers = (0..3).map {
+            StickerEntity(packIdentifier = "sync_pack", imageFileName = "$it.webp", emojis = "😀")
+        }
+        db.stickerPackDao().insertPackWithStickers(pack, stickers)
+
+        val initial = repo.observeAllPacks().first { it.isNotEmpty() }.single()
+        assertFalse(initial.hasPendingChanges)
+
+        repo.updatePackMetadata("sync_pack", "Renamed Pack", "Author")
+        val afterEdit = repo.observeAllPacks().first { it.single().name == "Renamed Pack" }.single()
+        assertTrue(afterEdit.hasPendingChanges)
+
+        repo.markPackSyncedWithWhatsApp("sync_pack")
+        val afterSync = repo.observeAllPacks().first { !it.single().hasPendingChanges }.single()
+        assertFalse(afterSync.hasPendingChanges)
+        db.close()
+    }
+
+    @Test
+    fun `resolveInlineUpdateState and filterGroupsByQueryAndChip transition cleanly`() {
+        val upToDate = HomeViewModel.resolveInlineUpdateState(UpdateCheckOutcome.UpToDate, "1.2.0")
+        assertEquals(InlineUpdateState.UpToDate("1.2.0"), upToDate)
+
+        val release = LatestReleaseInfo(
+            version = "1.3.0",
+            tagName = "v1.3.0",
+            title = "v1.3.0",
+            changelog = "Faster",
+            apkUrl = "https://example.com/app.apk",
+            releaseUrl = "https://example.com/release"
+        )
+        val available = HomeViewModel.resolveInlineUpdateState(
+            UpdateCheckOutcome.UpdateAvailable(release, "1.3.0"),
+            "1.2.0"
+        )
+        assertEquals(InlineUpdateState.UpdateAvailable(release), available)
+
+        val failed = HomeViewModel.resolveInlineUpdateState(UpdateCheckOutcome.Failed, "1.2.0")
+        assertEquals(InlineUpdateState.Error, failed)
+
+        val animAdded = StickerPack(
+            identifier = "a1",
+            name = "Cat Anim",
+            publisher = "TG2WA",
+            trayImageFile = "t.png",
+            trayImagePath = "/tmp/t.png",
+            imageDataVersion = "1",
+            avoidCache = false,
+            animatedStickerPack = true,
+            sourceTelegramName = "a1",
+            createdAt = 1L,
+            stickers = emptyList(),
+            isAddedToWhatsApp = true
+        )
+        val staticUnadded = animAdded.copy(
+            identifier = "s1",
+            name = "Dog Static",
+            animatedStickerPack = false,
+            sourceTelegramName = "s1",
+            isAddedToWhatsApp = false
+        )
+        val groups = PackGroupHelper.groupPacks(listOf(animAdded, staticUnadded))
+        assertEquals(2, HomeViewModel.filterGroupsByQueryAndChip(groups, "", PackFilter.ALL).size)
+        assertEquals(1, HomeViewModel.filterGroupsByQueryAndChip(groups, "", PackFilter.ADDED).size)
+        assertEquals(1, HomeViewModel.filterGroupsByQueryAndChip(groups, "", PackFilter.ANIMATED).size)
+        assertEquals(1, HomeViewModel.filterGroupsByQueryAndChip(groups, "", PackFilter.STATIC).size)
+    }
+
+    private fun createEngine(root: File): ConversionEngine {
+        val fakeRunner = FfmpegRunner { FfmpegExecutionResult(true, 0, "") }
+        val tmp = tempFolder.newFolder("tmp_${System.nanoTime()}")
+        return ConversionEngine(
+            staticWebpConverter = StaticWebpConverter(fakeRunner, tmp),
+            webmVideoConverter = WebmVideoConverter(fakeRunner, tmp),
+            tgsVectorConverter = TgsVectorConverter(tmp, fakeRunner),
+            trayIconGenerator = TrayIconGenerator(tmp, fakeRunner),
+            permanentStickersRoot = root
+        )
     }
 }

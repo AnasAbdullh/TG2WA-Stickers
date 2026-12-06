@@ -7,140 +7,221 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.model.ConversionStage
-import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.domain.model.PackActionMode
 import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
 import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
 import com.tg2wa.stickers.ui.common.UpdateAvailableDialog
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
 import com.tg2wa.stickers.ui.progress.ConversionProgressSheet
-import java.io.File
+import com.tg2wa.stickers.ui.theme.OceanicBackground
+import com.tg2wa.stickers.ui.theme.OceanicBorder
+import com.tg2wa.stickers.ui.theme.OceanicCyan
+import com.tg2wa.stickers.ui.theme.OceanicMint
+import com.tg2wa.stickers.ui.theme.OceanicSurface
+import com.tg2wa.stickers.ui.theme.OceanicSurfaceHigh
+import com.tg2wa.stickers.ui.theme.OceanicTextMuted
+import com.tg2wa.stickers.ui.theme.OceanicTextPrimary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun OceanicCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val border = BorderStroke(1.dp, OceanicBorder)
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            shape = shape,
+            color = OceanicSurface,
+            border = border,
+            modifier = modifier.fillMaxWidth()
+        ) {
+            androidx.compose.foundation.layout.Column(content = content)
+        }
+    } else {
+        Surface(
+            shape = shape,
+            color = OceanicSurface,
+            border = border,
+            modifier = modifier.fillMaxWidth()
+        ) {
+            androidx.compose.foundation.layout.Column(content = content)
+        }
+    }
+}
+
+@Composable
+fun PackActionPill(
+    actionMode: PackActionMode,
+    isMultiPartPartial: Boolean,
+    nextPartNumber: Int,
+    totalParts: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val label = when (actionMode) {
+        PackActionMode.ADD -> if (isMultiPartPartial) {
+            stringResource(R.string.action_add_part_short, nextPartNumber, totalParts)
+        } else {
+            stringResource(R.string.action_add_short)
+        }
+        PackActionMode.OPEN -> stringResource(R.string.action_open_short)
+        PackActionMode.UPDATE -> stringResource(R.string.action_update_short)
+    }
+
+    when (actionMode) {
+        PackActionMode.ADD -> {
+            Button(
+                onClick = onClick,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OceanicMint,
+                    contentColor = Color(0xFF042612)
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                modifier = modifier.height(32.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+        PackActionMode.OPEN -> {
+            Button(
+                onClick = onClick,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OceanicCyan,
+                    contentColor = Color(0xFF042230)
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                modifier = modifier.height(32.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+        PackActionMode.UPDATE -> {
+            OutlinedButton(
+                onClick = onClick,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, OceanicCyan),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = OceanicCyan.copy(alpha = 0.14f),
+                    contentColor = OceanicCyan
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                modifier = modifier.height(32.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
     onRequestNotificationPermission: () -> Unit,
-    onOpenPackDetail: (String) -> Unit
+    onOpenPackDetail: (String) -> Unit,
+    onOpenAdvancedSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val proxyBaseUrl by viewModel.proxyBaseUrl.collectAsStateWithLifecycle()
-    val customBotToken by viewModel.customBotToken.collectAsStateWithLifecycle()
     val autoCrashReportingEnabled by viewModel.autoCrashReportingEnabled.collectAsStateWithLifecycle()
     val isSendingIssueReport by viewModel.isSendingIssueReport.collectAsStateWithLifecycle()
     val packs by viewModel.packs.collectAsStateWithLifecycle()
+    val packGroups by viewModel.packGroups.collectAsStateWithLifecycle()
     val filteredPackGroups by viewModel.filteredPackGroups.collectAsStateWithLifecycle()
     val conversionProgress by viewModel.conversionProgress.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
-    val isCheckingForUpdates by viewModel.isCheckingForUpdates.collectAsStateWithLifecycle()
+    val inlineUpdateState by viewModel.inlineUpdateState.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var groupPendingDelete by remember { mutableStateOf<PackGroupUiModel?>(null) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
     var showReportIssueDialog by remember { mutableStateOf(false) }
-    var isSearchActive by rememberSaveable { mutableStateOf(false) }
-    val searchFocusRequester = remember { FocusRequester() }
 
-    BackHandler(enabled = isSearchActive) {
-        viewModel.clearSearch()
-        isSearchActive = false
-    }
-
-    LaunchedEffect(isSearchActive) {
-        if (isSearchActive) {
-            searchFocusRequester.requestFocus()
+    BackHandler(enabled = selectedTab != MainTab.IMPORT) {
+        if (selectedTab == MainTab.PACKS && searchQuery.isNotEmpty()) {
+            viewModel.clearSearch()
+        } else {
+            viewModel.selectTab(MainTab.IMPORT)
         }
     }
 
@@ -169,13 +250,11 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(availableUpdate) {
-        if (availableUpdate != null) {
-            showSettingsSheet = false
-        }
-    }
-
-    LaunchedEffect(conversionProgress.stage, conversionProgress.openDetailImmediately, conversionProgress.createdPackIdentifiers) {
+    LaunchedEffect(
+        conversionProgress.stage,
+        conversionProgress.openDetailImmediately,
+        conversionProgress.createdPackIdentifiers
+    ) {
         if (conversionProgress.stage == ConversionStage.COMPLETED &&
             conversionProgress.openDetailImmediately &&
             conversionProgress.createdPackIdentifiers.isNotEmpty()
@@ -191,8 +270,8 @@ fun HomeScreen(
     }
 
     val exportController = rememberWhatsAppExportController(
-        onAdded = { _, _ ->
-            viewModel.refreshWhitelistStatus()
+        onAdded = { exportedPack, _ ->
+            viewModel.markPackSyncedWithWhatsApp(exportedPack.identifier)
             viewModel.showFeedback(context.getString(R.string.whatsapp_added_toast))
         },
         onCancelled = { viewModel.refreshWhitelistStatus() },
@@ -205,6 +284,7 @@ fun HomeScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshWhitelistStatus()
+                viewModel.recordScreenChange(selectedTab.routeLabel)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -217,250 +297,232 @@ fun HomeScreen(
         viewModel.clearFeedback()
     }
 
-    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    if (isSearchActive) {
-                        IconButton(
-                            onClick = {
-                                viewModel.clearSearch()
-                                isSearchActive = false
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.action_back)
-                            )
-                        }
-                    }
-                },
-                title = {
-                    if (isSearchActive) {
-                        TextField(
-                            value = searchQuery,
-                            onValueChange = viewModel::onSearchQueryChanged,
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.search_packs_placeholder),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(searchFocusRequester)
-                        )
+    fun handlePrimaryAction(group: PackGroupUiModel) {
+        when (group.actionMode) {
+            PackActionMode.OPEN -> onOpenPackDetail(group.primaryPart.identifier)
+            PackActionMode.ADD -> {
+                if (group.isMultiPart) {
+                    onOpenPackDetail(group.targetDetailPackId)
+                } else {
+                    val pack = group.primaryPart
+                    val selected = pack.stickers.filter { it.isSelected }
+                    if (!StickerSelectionHelper.isExportAllowed(selected.size)) {
+                        viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
                     } else {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            fontWeight = FontWeight.Bold
-                        )
+                        exportController.launchExport(pack.copy(stickers = selected))
                     }
-                },
-                actions = {
-                    if (isSearchActive) {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.clearSearch() }) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.action_clear)
-                                )
-                            }
-                        }
-                    } else {
-                        if (packs.isNotEmpty()) {
-                            IconButton(onClick = { isSearchActive = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = stringResource(R.string.search_packs_content_desc)
-                                )
-                            }
-                        }
-                        IconButton(onClick = { showSettingsSheet = true }) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = stringResource(R.string.settings_content_desc)
-                            )
-                        }
-                    }
-                }
-            )
-        },
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding())
-                .consumeWindowInsets(innerPadding)
-                .imePadding(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 8.dp,
-                bottom = 24.dp + navBottomPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item(key = "import_card") {
-                ImportInputCard(
-                    inputText = inputText,
-                    onInputChange = viewModel::onInputChanged,
-                    onPasteClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        if (clip.isNotBlank()) {
-                            viewModel.onInputChanged(clip.trim())
-                        } else {
-                            viewModel.showFeedback(context.getString(R.string.clipboard_empty))
-                        }
-                    },
-                    onImportClick = {
-                        onRequestNotificationPermission()
-                        viewModel.startImport()
-                    }
-                )
-            }
-
-            item(key = "create_from_local_btn") {
-                OutlinedButton(
-                    onClick = {
-                        localMediaPickerLauncher.launch(
-                            arrayOf("image/*", "video/webm", "video/mp4")
-                        )
-                    },
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PhotoLibrary,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_create_from_local))
                 }
             }
-
-            item(key = "packs_header") {
-                Text(
-                    text = stringResource(R.string.converted_packs_header, filteredPackGroups.size),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                )
-            }
-
-            if (packs.isEmpty()) {
-                item(key = "empty_state") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.empty_state_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = stringResource(R.string.empty_state_subtitle),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else if (filteredPackGroups.isEmpty()) {
-                item(key = "search_empty_state") {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.search_empty_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = stringResource(R.string.search_empty_subtitle),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else {
-                items(filteredPackGroups, key = { it.groupKey }) { group ->
-                    if (!group.isMultiPart) {
-                        val pack = group.primaryPart
-                        StickerPackCard(
-                            pack = pack,
-                            onClick = { onOpenPackDetail(pack.identifier) },
-                            onExportClick = {
-                                val selectedStickers = pack.stickers.filter { it.isSelected }
-                                if (!StickerSelectionHelper.isExportAllowed(selectedStickers.size)) {
-                                    viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
-                                } else {
-                                    exportController.launchExport(pack.copy(stickers = selectedStickers))
-                                }
-                            },
-                            onDeleteClick = { groupPendingDelete = group }
-                        )
+            PackActionMode.UPDATE -> {
+                val targetPart = group.parts.firstOrNull { it.isAddedToWhatsApp && it.hasPendingChanges }
+                    ?: group.primaryPart
+                if (group.isMultiPart) {
+                    onOpenPackDetail(targetPart.identifier)
+                } else {
+                    val selected = targetPart.stickers.filter { it.isSelected }
+                    if (!StickerSelectionHelper.isExportAllowed(selected.size)) {
+                        viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
                     } else {
-                        StickerPackFolderCard(
-                            group = group,
-                            onOpenClick = { onOpenPackDetail(group.targetDetailPackId) },
-                            onDeleteClick = { groupPendingDelete = group }
-                        )
+                        exportController.launchExport(targetPart.copy(stickers = selected))
                     }
                 }
             }
         }
     }
 
-    ConversionProgressSheet(
-        progress = conversionProgress,
-        onCancel = viewModel::cancelActiveConversion,
-        onDismiss = viewModel::dismissProgressSheet,
-        onViewPack = { packId ->
-            viewModel.dismissProgressSheet()
-            onOpenPackDetail(packId)
+    fun handleExplicitExport(group: PackGroupUiModel) {
+        val targetPart = when {
+            !group.allAdded -> group.firstUnaddedPart ?: group.primaryPart
+            group.hasPendingChanges -> group.parts.firstOrNull { it.hasPendingChanges } ?: group.primaryPart
+            else -> group.primaryPart
         }
-    )
+        val selected = targetPart.stickers.filter { it.isSelected }
+        if (!StickerSelectionHelper.isExportAllowed(selected.size)) {
+            viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
+        } else {
+            exportController.launchExport(targetPart.copy(stickers = selected))
+        }
+    }
+
+    Scaffold(
+        containerColor = OceanicBackground,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        bottomBar = {
+            androidx.compose.foundation.layout.Column {
+                HorizontalDivider(color = OceanicBorder, thickness = 1.dp)
+                NavigationBar(
+                    containerColor = OceanicSurface,
+                    contentColor = OceanicTextPrimary,
+                    tonalElevation = 0.dp
+                ) {
+                    val itemColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = OceanicCyan,
+                        selectedTextColor = OceanicCyan,
+                        indicatorColor = OceanicCyan.copy(alpha = 0.16f),
+                        unselectedIconColor = OceanicTextMuted,
+                        unselectedTextColor = OceanicTextMuted
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MainTab.IMPORT,
+                        onClick = { viewModel.selectTab(MainTab.IMPORT) },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = stringResource(R.string.nav_import)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_import),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = itemColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MainTab.PACKS,
+                        onClick = { viewModel.selectTab(MainTab.PACKS) },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.GridView,
+                                contentDescription = stringResource(R.string.nav_packs_tab)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_packs_tab),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = itemColors
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MainTab.SETTINGS,
+                        onClick = { viewModel.selectTab(MainTab.SETTINGS) },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = stringResource(R.string.nav_settings)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.nav_settings),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = itemColors
+                    )
+                }
+            }
+        },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding())
+        ) {
+            when (selectedTab) {
+                MainTab.IMPORT -> {
+                    ImportTab(
+                        inputText = inputText,
+                        conversionProgress = conversionProgress,
+                        recentPackGroups = packGroups,
+                        onInputChange = viewModel::onInputChanged,
+                        onPasteClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            if (clip.isNotBlank()) {
+                                viewModel.onInputChanged(clip.trim())
+                            } else {
+                                viewModel.showFeedback(context.getString(R.string.clipboard_empty))
+                            }
+                        },
+                        onImportClick = {
+                            onRequestNotificationPermission()
+                            viewModel.startImport()
+                        },
+                        onCancelConversion = viewModel::cancelActiveConversion,
+                        onCreateFromDeviceClick = {
+                            localMediaPickerLauncher.launch(
+                                arrayOf("image/*", "video/webm", "video/mp4")
+                            )
+                        },
+                        onSeeAllPacksClick = { viewModel.selectTab(MainTab.PACKS) },
+                        onGroupPrimaryAction = ::handlePrimaryAction,
+                        onOpenGroupDetail = { group -> onOpenPackDetail(group.targetDetailPackId) },
+                        bottomPadding = innerPadding.calculateBottomPadding()
+                    )
+                }
+
+                MainTab.PACKS -> {
+                    PacksTab(
+                        packGroups = filteredPackGroups,
+                        totalPacksCount = packGroups.size,
+                        searchQuery = searchQuery,
+                        selectedFilter = selectedFilter,
+                        onSearchQueryChange = viewModel::onSearchQueryChanged,
+                        onClearSearch = viewModel::clearSearch,
+                        onFilterSelected = viewModel::onFilterSelected,
+                        onGroupPrimaryAction = ::handlePrimaryAction,
+                        onOpenGroupDetail = { group -> onOpenPackDetail(group.targetDetailPackId) },
+                        onExportGroupToWhatsApp = ::handleExplicitExport,
+                        onDeleteGroup = { group -> groupPendingDelete = group },
+                        bottomPadding = innerPadding.calculateBottomPadding()
+                    )
+                }
+
+                MainTab.SETTINGS -> {
+                    SettingsTab(
+                        inlineUpdateState = inlineUpdateState,
+                        autoCrashReportingEnabled = autoCrashReportingEnabled,
+                        hasPacksToExport = packs.isNotEmpty(),
+                        isBackupBusy = isBackupBusy,
+                        onCheckForUpdates = { viewModel.checkForUpdatesManually() },
+                        onOpenAvailableUpdate = { release ->
+                            viewModel.openAvailableUpdateDialog(release)
+                        },
+                        onExportBackupClick = {
+                            val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                            exportBackupLauncher.launch("TG2WA-Backup-$dateStamp.zip")
+                        },
+                        onRestoreBackupClick = {
+                            restoreBackupLauncher.launch(
+                                arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+                            )
+                        },
+                        onAutoCrashReportingChange = { enabled ->
+                            viewModel.setAutoCrashReportingEnabled(enabled)
+                        },
+                        onReportIssueClick = { showReportIssueDialog = true },
+                        onOpenAdvancedSettings = onOpenAdvancedSettings,
+                        bottomPadding = innerPadding.calculateBottomPadding()
+                    )
+                }
+            }
+        }
+    }
+
+    if (!conversionProgress.isRunning && conversionProgress.stage != ConversionStage.IDLE) {
+        ConversionProgressSheet(
+            progress = conversionProgress,
+            onCancel = viewModel::cancelActiveConversion,
+            onDismiss = viewModel::dismissProgressSheet,
+            onViewPack = { packId ->
+                viewModel.dismissProgressSheet()
+                onOpenPackDetail(packId)
+            }
+        )
+    }
 
     groupPendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { groupPendingDelete = null },
+            containerColor = OceanicSurfaceHigh,
             title = {
                 Text(
                     if (target.isMultiPart) {
@@ -505,42 +567,11 @@ fun HomeScreen(
         )
     }
 
-    if (showSettingsSheet) {
-        SettingsBottomSheet(
-            proxyBaseUrl = proxyBaseUrl,
-            customBotToken = customBotToken,
-            autoCrashReportingEnabled = autoCrashReportingEnabled,
-            hasPacksToExport = packs.isNotEmpty(),
-            isCheckingForUpdates = isCheckingForUpdates,
-            isBackupBusy = isBackupBusy,
-            onCheckForUpdates = { viewModel.checkForUpdatesManually() },
-            onExportBackupClick = {
-                val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-                exportBackupLauncher.launch("TG2WA-Backup-$dateStamp.zip")
-            },
-            onRestoreBackupClick = {
-                restoreBackupLauncher.launch(
-                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
-                )
-            },
-            onAutoCrashReportingChange = { enabled ->
-                viewModel.setAutoCrashReportingEnabled(enabled)
-            },
-            onReportIssueClick = {
-                showSettingsSheet = false
-                showReportIssueDialog = true
-            },
-            onResetProxyUrl = { viewModel.resetProxyBaseUrl() },
-            onSaveAdvanced = { url, token -> viewModel.updateProxyAndToken(url, token) },
-            onDismiss = { showSettingsSheet = false }
-        )
-    }
-
     if (showReportIssueDialog) {
         ReportIssueDialog(
             isSending = isSendingIssueReport,
-            onSubmit = { note, onFailed ->
-                viewModel.submitIssueReport(note) { success, errMsg ->
+            onSubmit = { note, category, onFailed ->
+                viewModel.submitIssueReport(note, category) { success, errMsg ->
                     if (success) {
                         showReportIssueDialog = false
                     } else {
@@ -577,406 +608,5 @@ fun HomeScreen(
                 viewModel.dismissUpdateDialog()
             }
         )
-    }
-}
-
-@Composable
-private fun ImportInputCard(
-    inputText: String,
-    onInputChange: (String) -> Unit,
-    onPasteClick: () -> Unit,
-    onImportClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.import_card_title),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = onInputChange,
-                placeholder = { Text(stringResource(R.string.import_placeholder)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { onImportClick() }),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onPasteClick,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentPaste,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_paste), maxLines = 1)
-                }
-                Button(
-                    onClick = onImportClick,
-                    enabled = inputText.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_import), maxLines = 1)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StickerPackCard(
-    pack: StickerPack,
-    onClick: () -> Unit,
-    onExportClick: () -> Unit,
-    onDeleteClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = File(pack.trayImagePath),
-                    contentDescription = pack.name,
-                    modifier = Modifier.size(44.dp),
-                    contentScale = ContentScale.Fit
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = pack.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (pack.animatedStickerPack) R.string.pack_meta_animated else R.string.pack_meta_static,
-                            pack.displayStickerCount
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-
-                    if (pack.isAddedToWhatsApp) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.added_compact),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                if (pack.isAddedToWhatsApp) {
-                    FilledTonalButton(
-                        onClick = onExportClick,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_update_short),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = onExportClick,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_add_short),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onDeleteClick,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = stringResource(R.string.delete_pack_content_desc),
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StickerPackFolderCard(
-    group: PackGroupUiModel,
-    onOpenClick: () -> Unit,
-    onDeleteClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpenClick)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier.size(56.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .offset(x = 3.dp, y = (-3).dp)
-                ) {}
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AsyncImage(
-                        model = File(group.primaryPart.trayImagePath),
-                        contentDescription = group.baseTitle,
-                        modifier = Modifier.size(42.dp),
-                        contentScale = ContentScale.Fit
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                ) {
-                    Text(
-                        text = stringResource(R.string.pack_parts_badge, group.parts.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = group.baseTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                val typeLabel = when {
-                    group.hasAnimated && group.hasStatic -> stringResource(R.string.pack_type_mixed)
-                    group.hasAnimated -> stringResource(R.string.pack_type_animated)
-                    else -> stringResource(R.string.pack_type_static)
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = stringResource(
-                            R.string.pack_group_meta,
-                            group.totalSelectedStickers,
-                            group.parts.size,
-                            typeLabel
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-
-                    if (group.allAdded) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.added_compact),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    } else if (group.addedCount > 0) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.pack_group_progress_added,
-                                    group.addedCount,
-                                    group.parts.size
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                if (group.allAdded) {
-                    FilledTonalButton(
-                        onClick = onOpenClick,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_open_short),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                } else {
-                    val nextStepNumber = (group.addedCount + 1).coerceAtMost(group.parts.size)
-                    Button(
-                        onClick = onOpenClick,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Text(
-                            text = stringResource(
-                                R.string.action_add_part_short,
-                                nextStepNumber,
-                                group.parts.size
-                            ),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onDeleteClick,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = stringResource(R.string.delete_group_content_desc),
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
     }
 }

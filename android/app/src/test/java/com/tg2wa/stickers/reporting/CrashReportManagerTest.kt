@@ -215,4 +215,37 @@ class CrashReportManagerTest {
         assertNotNull(err)
         assertTrue(err!!.isRateLimited)
     }
+
+    @Test
+    fun submitUserIssue_attachesDiagnosticSnapshotAndLast20RingBufferLines() = runBlocking {
+        repeat(28) { idx ->
+            CrashReportManager.recordDiagnostic("Event #$idx")
+        }
+        val manager = createManager(autoEnabled = { false })
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+
+        val context = UserIssueDiagnosticContext(
+            category = "WhatsApp Add",
+            activeScreen = "Packs",
+            savedPacksCount = 4,
+            connectionMode = "Default Proxy",
+            whatsappVariants = listOf("WhatsApp", "WhatsApp Business")
+        )
+        val result = manager.submitUserIssue("Add button did nothing", context)
+        assertTrue(result.isSuccess)
+
+        val req = server.takeRequest(2, TimeUnit.SECONDS)
+        assertNotNull(req)
+        val payload = json.decodeFromString<ErrorReportPayload>(req!!.body.readUtf8())
+        assertEquals("USER_ISSUE", payload.type)
+        assertTrue(payload.stackTrace.contains("[Diagnostic Snapshot]"))
+        assertTrue(payload.stackTrace.contains("Category: WhatsApp Add"))
+        assertTrue(payload.stackTrace.contains("Active Screen: Packs"))
+        assertTrue(payload.stackTrace.contains("Saved Packs: 4"))
+        assertTrue(payload.stackTrace.contains("Connection Mode: Default Proxy"))
+        assertTrue(payload.stackTrace.contains("WhatsApp Variants: WhatsApp, WhatsApp Business"))
+        assertTrue(payload.stackTrace.contains("Event #27"))
+        assertTrue(payload.stackTrace.contains("Event #8"))
+        assertFalse(payload.stackTrace.contains("Event #7"))
+    }
 }

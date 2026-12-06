@@ -11,6 +11,7 @@ import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
+import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.util.UriMediaCopier
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +143,9 @@ class PackDetailViewModel(application: Application) : AndroidViewModel(applicati
     fun markPackAddedOptimistically(identifier: String) {
         _optimisticAddedIds.value = _optimisticAddedIds.value + identifier
         _whitelistTick.value += 1
+        viewModelScope.launch {
+            repository.markPackSyncedWithWhatsApp(identifier)
+        }
     }
 
     fun refreshWhitelistStatus() {

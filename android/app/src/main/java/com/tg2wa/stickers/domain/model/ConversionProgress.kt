@@ -26,4 +26,12 @@ data class ConversionProgress(
 ) {
     val fraction: Float
         get() = if (total > 0) (current.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val isRunning: Boolean
+        get() = stage in setOf(
+            ConversionStage.FETCHING_METADATA,
+            ConversionStage.DOWNLOADING,
+            ConversionStage.CONVERTING,
+            ConversionStage.VALIDATING
+        )
 }

@@ -36,6 +36,14 @@ data class ErrorReportPayload(
     val stackTrace: String = ""
 )
 
+data class UserIssueDiagnosticContext(
+    val category: String? = null,
+    val activeScreen: String = "Import",
+    val savedPacksCount: Int = 0,
+    val connectionMode: String = "Default Proxy",
+    val whatsappVariants: List<String> = emptyList()
+)
+
 class ReportSendException(
     val isRateLimited: Boolean,
     message: String
@@ -177,7 +185,10 @@ class CrashReportManager(
     /**
      * Sends a manual user-submitted issue report regardless of the auto-crash setting.
      */
-    suspend fun submitUserIssue(userMessage: String): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun submitUserIssue(
+        userMessage: String,
+        diagnosticContext: UserIssueDiagnosticContext? = null
+    ): Result<Unit> = withContext(ioDispatcher) {
         val cleanedNote = sanitize(userMessage.trim()).take(1000)
         if (cleanedNote.isBlank()) {
             return@withContext Result.failure(
@@ -185,12 +196,12 @@ class CrashReportManager(
             )
         }
 
-        val logs = snapshotDiagnostics()
-        val details = if (logs.isNotEmpty()) {
-            buildDetailsBlock(rawStackTrace = "", diagnosticLines = logs)
-        } else {
-            ""
-        }
+        val logs = snapshotDiagnostics().takeLast(USER_ISSUE_SNAPSHOT_LINES)
+        val snapshotHeader = diagnosticContext?.let { buildDiagnosticSnapshotHeader(it) }.orEmpty()
+        val details = buildDetailsBlock(
+            rawStackTrace = snapshotHeader,
+            diagnosticLines = logs
+        )
 
         val payload = ErrorReportPayload(
             type = TYPE_USER_ISSUE,
@@ -213,6 +224,25 @@ class CrashReportManager(
                     message = "Failed to send report (status=${code ?: -1})"
                 )
             )
+        }
+    }
+
+    private fun buildDiagnosticSnapshotHeader(ctx: UserIssueDiagnosticContext): String {
+        val cleanCategory = ctx.category?.let { sanitize(it).trim() }.takeUnless { it.isNullOrEmpty() } ?: "Unspecified"
+        val cleanScreen = sanitize(ctx.activeScreen).trim().ifEmpty { "Unknown" }
+        val cleanMode = sanitize(ctx.connectionMode).trim().ifEmpty { "Default Proxy" }
+        val waText = if (ctx.whatsappVariants.isEmpty()) {
+            "None detected"
+        } else {
+            ctx.whatsappVariants.joinToString(", ") { sanitize(it) }
+        }
+        return buildString {
+            appendLine("[Diagnostic Snapshot]")
+            appendLine("Category: $cleanCategory")
+            appendLine("Active Screen: $cleanScreen")
+            appendLine("Saved Packs: ${ctx.savedPacksCount}")
+            appendLine("Connection Mode: $cleanMode")
+            append("WhatsApp Variants: $waText")
         }
     }
 
@@ -253,6 +283,7 @@ class CrashReportManager(
     companion object {
         const val MAX_STACK_TRACE_CHARS = 2500
         const val MAX_DIAGNOSTIC_LINES = 30
+        const val USER_ISSUE_SNAPSHOT_LINES = 20
         const val HANDLED_ERROR_COOLDOWN_MS = 10 * 60 * 1000L
         const val PENDING_CRASH_FILE_NAME = "pending_crash_report.json"
 

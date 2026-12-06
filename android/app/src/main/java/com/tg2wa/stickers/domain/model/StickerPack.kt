@@ -8,6 +8,12 @@ data class StickerItem(
     val isSelected: Boolean = true
 )
 
+enum class PackActionMode {
+    ADD,
+    OPEN,
+    UPDATE
+}
+
 data class StickerPack(
     val identifier: String,
     val name: String,
@@ -21,6 +27,7 @@ data class StickerPack(
     val createdAt: Long,
     val stickers: List<StickerItem>,
     val isAddedToWhatsApp: Boolean = false,
+    val hasPendingChanges: Boolean = false,
     val selectedStickerCount: Int = stickers.count { it.isSelected },
     val totalStickerCount: Int = stickers.size
 ) {
@@ -29,5 +36,12 @@ data class StickerPack(
             selectedStickerCount > 0 -> selectedStickerCount
             stickers.isNotEmpty() && stickers.all { it.isSelected } -> stickers.size
             else -> selectedStickerCount
+        }
+
+    val actionMode: PackActionMode
+        get() = when {
+            !isAddedToWhatsApp -> PackActionMode.ADD
+            hasPendingChanges -> PackActionMode.UPDATE
+            else -> PackActionMode.OPEN
         }
 }

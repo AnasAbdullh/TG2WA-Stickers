@@ -397,42 +397,19 @@ fun PackDetailScreen(
                                 }
                             }
 
-                            Button(
-                                enabled = exportEnabled,
-                                onClick = {
-                                    scope.launch {
-                                        val cleanName = draftName.trim().ifEmpty { currentPack.name }
-                                        val cleanPublisher = draftPublisher.trim().ifEmpty { currentPack.publisher }
-                                        if (cleanName != currentPack.name || cleanPublisher != currentPack.publisher) {
-                                            viewModel.updateMetadataAndAwait(
-                                                currentPack.identifier,
-                                                cleanName,
-                                                cleanPublisher
-                                            )
-                                        }
-                                        isSequentialAdding =
-                                            relatedPacks.size > 1 && !currentPack.isAddedToWhatsApp
-                                        val exportName = if (relatedPacks.size > 1) {
-                                            PackGroupHelper.applyBaseTitleToSibling(
-                                                currentPack.name,
-                                                PackGroupHelper.extractBaseTitle(cleanName)
-                                            )
-                                        } else {
-                                            cleanName
-                                        }
-                                        val exportPack = currentPack.copy(
-                                            name = exportName,
-                                            publisher = cleanPublisher,
-                                            stickers = currentPack.stickers.filter { it.isSelected }
-                                        )
-                                        exportController.launchExport(
-                                            exportPack,
-                                            preferredTargetPackage = preferredTargetPackage
-                                        )
-                                    }
-                                }
-                            ) {
-                                if (currentPack.isAddedToWhatsApp) {
+                            val hasUnsavedMetadataChanges =
+                                draftName.trim().ifEmpty { currentPack.name } != currentPack.name ||
+                                    draftPublisher.trim().ifEmpty { currentPack.publisher } != currentPack.publisher
+                            val hasPendingOrDraftChanges =
+                                currentPack.hasPendingChanges || hasUnsavedMetadataChanges
+                            val showUpdateButton = currentPack.isAddedToWhatsApp && hasPendingOrDraftChanges
+                            val showAlreadySyncedButton = currentPack.isAddedToWhatsApp && !hasPendingOrDraftChanges
+
+                            if (showAlreadySyncedButton) {
+                                OutlinedButton(
+                                    enabled = false,
+                                    onClick = {}
+                                ) {
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = null,
@@ -440,16 +417,66 @@ fun PackDetailScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = stringResource(R.string.action_update_in_whatsapp),
+                                        text = stringResource(R.string.added_to_whatsapp),
                                         maxLines = 1,
                                         softWrap = false
                                     )
-                                } else {
-                                    Text(
-                                        text = stringResource(R.string.action_add_to_whatsapp),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                }
+                            } else {
+                                Button(
+                                    enabled = exportEnabled,
+                                    onClick = {
+                                        scope.launch {
+                                            val cleanName = draftName.trim().ifEmpty { currentPack.name }
+                                            val cleanPublisher = draftPublisher.trim().ifEmpty { currentPack.publisher }
+                                            if (cleanName != currentPack.name || cleanPublisher != currentPack.publisher) {
+                                                viewModel.updateMetadataAndAwait(
+                                                    currentPack.identifier,
+                                                    cleanName,
+                                                    cleanPublisher
+                                                )
+                                            }
+                                            isSequentialAdding =
+                                                relatedPacks.size > 1 && !currentPack.isAddedToWhatsApp
+                                            val exportName = if (relatedPacks.size > 1) {
+                                                PackGroupHelper.applyBaseTitleToSibling(
+                                                    currentPack.name,
+                                                    PackGroupHelper.extractBaseTitle(cleanName)
+                                                )
+                                            } else {
+                                                cleanName
+                                            }
+                                            val exportPack = currentPack.copy(
+                                                name = exportName,
+                                                publisher = cleanPublisher,
+                                                stickers = currentPack.stickers.filter { it.isSelected }
+                                            )
+                                            exportController.launchExport(
+                                                exportPack,
+                                                preferredTargetPackage = preferredTargetPackage
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    if (showUpdateButton) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.action_update_in_whatsapp),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    } else {
+                                        Text(
+                                            text = stringResource(R.string.action_add_to_whatsapp),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }

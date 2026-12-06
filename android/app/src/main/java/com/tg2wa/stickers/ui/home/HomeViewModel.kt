@@ -18,7 +18,9 @@ import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
+import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.reporting.ReportSendException
+import com.tg2wa.stickers.reporting.UserIssueDiagnosticContext
 import com.tg2wa.stickers.update.LatestReleaseInfo
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.UriMediaCopier
@@ -42,6 +44,34 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+enum class MainTab(val routeLabel: String) {
+    IMPORT("Import"),
+    PACKS("Packs"),
+    SETTINGS("Settings")
+}
+
+enum class PackFilter {
+    ALL,
+    ADDED,
+    ANIMATED,
+    STATIC
+}
+
+enum class IssueCategory(val label: String) {
+    CONVERSION("Conversion"),
+    WHATSAPP_ADD("WhatsApp Add"),
+    UI_DISPLAY("UI / Display"),
+    SUGGESTION("Suggestion")
+}
+
+sealed interface InlineUpdateState {
+    data object Idle : InlineUpdateState
+    data object Checking : InlineUpdateState
+    data class UpToDate(val version: String) : InlineUpdateState
+    data class UpdateAvailable(val release: LatestReleaseInfo) : InlineUpdateState
+    data object Error : InlineUpdateState
+}
+
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TG2WAApplication
     private val repository = app.container.repository
@@ -50,6 +80,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val updateChecker = app.container.updateChecker
     private val crashReportManager = app.container.crashReportManager
     private val workManager = WorkManager.getInstance(application)
+
+    private val _selectedTab = MutableStateFlow(MainTab.IMPORT)
+    val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
+
+    private val _selectedFilter = MutableStateFlow(PackFilter.ALL)
+    val selectedFilter: StateFlow<PackFilter> = _selectedFilter.asStateFlow()
 
     private val _inputText = MutableStateFlow("")
     val inputText: StateFlow<String> = _inputText.asStateFlow()
@@ -88,6 +124,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _isCheckingForUpdates = MutableStateFlow(false)
     val isCheckingForUpdates: StateFlow<Boolean> = _isCheckingForUpdates.asStateFlow()
 
+    private val _inlineUpdateState = MutableStateFlow<InlineUpdateState>(InlineUpdateState.Idle)
+    val inlineUpdateState: StateFlow<InlineUpdateState> = _inlineUpdateState.asStateFlow()
+
+    private var currentActiveScreen: String = MainTab.IMPORT.routeLabel
+
     val packs: StateFlow<List<StickerPack>> = combine(
         repository.observeAllPacks(),
         _whitelistRefreshTick
@@ -105,9 +146,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     val filteredPackGroups: StateFlow<List<PackGroupUiModel>> = combine(
         packGroups,
-        _searchQuery
-    ) { groups, query ->
-        PackGroupHelper.filterGroups(groups, query)
+        _searchQuery,
+        _selectedFilter
+    ) { groups, query, filter ->
+        filterGroupsByQueryAndChip(groups, query, filter)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filteredPacks: StateFlow<List<StickerPack>> = combine(
@@ -141,6 +183,22 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectTab(tab: MainTab) {
+        if (_selectedTab.value != tab) {
+            _selectedTab.value = tab
+            recordScreenChange(tab.routeLabel)
+        }
+    }
+
+    fun recordScreenChange(screenName: String) {
+        currentActiveScreen = screenName
+        CrashReportManager.recordDiagnostic("nav: $screenName")
+    }
+
+    fun onFilterSelected(filter: PackFilter) {
+        _selectedFilter.value = filter
+    }
+
     fun onInputChanged(value: String) {
         _inputText.value = value
     }
@@ -154,6 +212,29 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        fun filterGroupsByQueryAndChip(
+            groups: List<PackGroupUiModel>,
+            query: String,
+            filter: PackFilter
+        ): List<PackGroupUiModel> {
+            val searched = PackGroupHelper.filterGroups(groups, query)
+            return when (filter) {
+                PackFilter.ALL -> searched
+                PackFilter.ADDED -> searched.filter { it.addedCount > 0 }
+                PackFilter.ANIMATED -> searched.filter { it.hasAnimated }
+                PackFilter.STATIC -> searched.filter { it.hasStatic && !it.hasAnimated }
+            }
+        }
+
+        fun resolveInlineUpdateState(
+            outcome: UpdateCheckOutcome,
+            currentVersion: String = BuildConfig.VERSION_NAME
+        ): InlineUpdateState = when (outcome) {
+            is UpdateCheckOutcome.UpdateAvailable -> InlineUpdateState.UpdateAvailable(outcome.release)
+            UpdateCheckOutcome.UpToDate -> InlineUpdateState.UpToDate(currentVersion)
+            UpdateCheckOutcome.Ignored, UpdateCheckOutcome.Failed -> InlineUpdateState.Error
+        }
+
         fun filterPacks(packs: List<StickerPack>, query: String): List<StickerPack> {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return packs
@@ -192,6 +273,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun submitIssueReport(
         userNote: String,
+        category: IssueCategory? = null,
         onResult: (success: Boolean, errorMessage: String?) -> Unit
     ) {
         val trimmed = userNote.trim()
@@ -199,7 +281,29 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSendingIssueReport.value = true
             try {
-                crashReportManager.submitUserIssue(trimmed).fold(
+                val whatsappVariants = withContext(Dispatchers.IO) {
+                    buildList {
+                        if (WhitelistCheck.isPackageInstalled(app, WhitelistCheck.CONSUMER_WHATSAPP_PACKAGE_NAME)) {
+                            add("WhatsApp")
+                        }
+                        if (WhitelistCheck.isPackageInstalled(app, WhitelistCheck.SMB_WHATSAPP_PACKAGE_NAME)) {
+                            add("WhatsApp Business")
+                        }
+                    }
+                }
+                val connectionMode = if (proxySettings.getCustomBotToken().isNotBlank()) {
+                    "Custom Bot Token"
+                } else {
+                    "Default Proxy"
+                }
+                val diagnosticContext = UserIssueDiagnosticContext(
+                    category = category?.label,
+                    activeScreen = currentActiveScreen,
+                    savedPacksCount = packs.value.size,
+                    connectionMode = connectionMode,
+                    whatsappVariants = whatsappVariants
+                )
+                crashReportManager.submitUserIssue(trimmed, diagnosticContext).fold(
                     onSuccess = {
                         _feedbackMessage.value = app.getString(R.string.report_issue_sent_toast)
                         onResult(true, null)
@@ -269,8 +373,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun startLocalMediaImport(uris: List<Uri>, fromExternalIntent: Boolean = false) {
         if (uris.isEmpty()) return
         if (fromExternalIntent) {
+            _selectedTab.value = MainTab.IMPORT
             _navigateHomeEvents.tryEmit(Unit)
         }
+        CrashReportManager.recordDiagnostic("import: start (mode=LOCAL, count=${uris.size})")
 
         val packTitle = app.getString(R.string.local_pack_default_title)
         val sourceKey = "custom_${System.currentTimeMillis()}"
@@ -332,9 +438,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (fromExternalIntent) {
+            _selectedTab.value = MainTab.IMPORT
             _navigateHomeEvents.tryEmit(Unit)
         }
         _inputText.value = rawInput.trim()
+        CrashReportManager.recordDiagnostic("import: start (mode=TELEGRAM)")
 
         val request = OneTimeWorkRequestBuilder<PackConversionWorker>()
             .addTag(PackConversionWorker.TAG_CONVERSION)
@@ -465,6 +573,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun markPackSyncedWithWhatsApp(identifier: String) {
+        viewModelScope.launch {
+            repository.markPackSyncedWithWhatsApp(identifier)
+            refreshWhitelistStatus()
+        }
+    }
+
     fun refreshWhitelistStatus() {
         _whitelistRefreshTick.value += 1
     }
@@ -482,6 +597,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val outcome = updateChecker.checkForUpdates(ignoreIgnoredPreference = false)
             if (outcome is UpdateCheckOutcome.UpdateAvailable) {
                 _availableUpdate.value = outcome.release
+                _inlineUpdateState.value = InlineUpdateState.UpdateAvailable(outcome.release)
+                CrashReportManager.recordDiagnostic("update: available v${outcome.release.resolvedVersion}")
+            } else if (outcome is UpdateCheckOutcome.UpToDate) {
+                _inlineUpdateState.value = InlineUpdateState.UpToDate(BuildConfig.VERSION_NAME)
             }
         }
     }
@@ -490,25 +609,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (_isCheckingForUpdates.value) return
         viewModelScope.launch {
             _isCheckingForUpdates.value = true
+            _inlineUpdateState.value = InlineUpdateState.Checking
+            CrashReportManager.recordDiagnostic("update: manual check started")
             try {
-                when (val outcome = updateChecker.checkForUpdates(ignoreIgnoredPreference = true)) {
-                    is UpdateCheckOutcome.UpdateAvailable -> {
-                        _availableUpdate.value = outcome.release
+                val outcome = updateChecker.checkForUpdates(ignoreIgnoredPreference = true)
+                val resolved = resolveInlineUpdateState(outcome, BuildConfig.VERSION_NAME)
+                _inlineUpdateState.value = resolved
+                when (resolved) {
+                    is InlineUpdateState.UpdateAvailable -> {
+                        CrashReportManager.recordDiagnostic("update: available v${resolved.release.resolvedVersion}")
                     }
-                    UpdateCheckOutcome.UpToDate -> {
-                        _feedbackMessage.value = app.getString(
-                            R.string.update_up_to_date,
-                            BuildConfig.VERSION_NAME
-                        )
+                    is InlineUpdateState.UpToDate -> {
+                        CrashReportManager.recordDiagnostic("update: up_to_date v${resolved.version}")
                     }
-                    UpdateCheckOutcome.Ignored, UpdateCheckOutcome.Failed -> {
-                        _feedbackMessage.value = app.getString(R.string.update_check_failed)
+                    InlineUpdateState.Error -> {
+                        CrashReportManager.recordDiagnostic("update: failed")
                     }
+                    else -> Unit
                 }
             } finally {
                 _isCheckingForUpdates.value = false
             }
         }
+    }
+
+    fun openAvailableUpdateDialog(release: LatestReleaseInfo) {
+        _availableUpdate.value = release
     }
 
     fun ignoreAvailableUpdate(release: LatestReleaseInfo) {

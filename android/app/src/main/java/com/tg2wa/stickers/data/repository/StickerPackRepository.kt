@@ -234,6 +234,12 @@ class StickerPackRepository(
         }
     }
 
+    suspend fun markPackSyncedWithWhatsApp(identifier: String) {
+        withContext(Dispatchers.IO) {
+            dao.markPackSynced(identifier)
+        }
+    }
+
     suspend fun deletePack(identifier: String) {
         withContext(Dispatchers.IO) {
             dao.deletePackByIdentifier(identifier)
@@ -286,6 +292,7 @@ class StickerPackRepository(
             createdAt = pack.createdAt,
             stickers = sortedStickers,
             isAddedToWhatsApp = false,
+            hasPendingChanges = pack.hasPendingChanges,
             selectedStickerCount = resolvedSelectedCount,
             totalStickerCount = resolvedTotalCount
         )
