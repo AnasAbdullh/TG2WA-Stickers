@@ -1,5 +1,6 @@
 package com.tg2wa.stickers.domain.splitter
 
+import com.tg2wa.stickers.data.local.StickerPackEntity
 import com.tg2wa.stickers.domain.model.PackActionMode
 import com.tg2wa.stickers.domain.model.StickerPack
 
@@ -36,10 +37,22 @@ object PackGroupHelper {
     private val PART_NUMBER_ID_REGEX = Regex("""^(.*?)(?:_p(\d+))$""")
     private val TRAILING_PART_TITLE_REGEX = Regex("""\s*\((?:(?:Animated|Static)\s+)?\d+/\d+\)\s*$""")
     private val TRAILING_TYPE_ONLY_REGEX = Regex("""\s*\((?:Animated|Static)\)\s*$""")
+    private val TRAILING_MINIMAL_PART_REGEX = Regex("""\s+\d+/\d+\s*$""")
 
     fun sortParts(parts: List<StickerPack>): List<StickerPack> {
         return parts.sortedWith(
             compareBy<StickerPack>(
+                { !it.animatedStickerPack },
+                { extractPartIndex(it.identifier) },
+                { it.createdAt },
+                { it.identifier }
+            )
+        )
+    }
+
+    fun sortPackEntities(parts: List<StickerPackEntity>): List<StickerPackEntity> {
+        return parts.sortedWith(
+            compareBy<StickerPackEntity>(
                 { !it.animatedStickerPack },
                 { extractPartIndex(it.identifier) },
                 { it.createdAt },
@@ -55,22 +68,24 @@ object PackGroupHelper {
 
     fun extractBaseTitle(partTitle: String): String {
         val cleaned = partTitle.trim()
-        val withoutNumber = TRAILING_PART_TITLE_REGEX.replace(cleaned, "").trim()
-        val withoutType = TRAILING_TYPE_ONLY_REGEX.replace(withoutNumber, "").trim()
-        return withoutType.ifEmpty { cleaned }
+        val withoutParen = TRAILING_PART_TITLE_REGEX.replace(cleaned, "").trim()
+        val withoutType = TRAILING_TYPE_ONLY_REGEX.replace(withoutParen, "").trim()
+        val withoutMinimal = TRAILING_MINIMAL_PART_REGEX.replace(withoutType, "").trim()
+        return withoutMinimal.ifEmpty { cleaned }
     }
 
     fun applyBaseTitleToSibling(existingSiblingTitle: String, newBaseTitle: String): String {
-        val cleanBase = newBaseTitle.trim().take(PackSplitter.MAX_IDENTIFIER_LENGTH)
-        if (cleanBase.isEmpty()) return existingSiblingTitle
-        val numberSuffix = TRAILING_PART_TITLE_REGEX.find(existingSiblingTitle)?.value.orEmpty()
-        val typeSuffix = if (numberSuffix.isEmpty()) {
-            TRAILING_TYPE_ONLY_REGEX.find(existingSiblingTitle)?.value.orEmpty()
-        } else {
-            ""
-        }
-        val suffix = numberSuffix.ifEmpty { typeSuffix }
-        if (suffix.isEmpty()) return cleanBase
+        @Suppress("UNUSED_PARAMETER")
+        val unused = existingSiblingTitle
+        return extractBaseTitle(newBaseTitle)
+            .ifEmpty { newBaseTitle.trim() }
+            .take(PackSplitter.MAX_IDENTIFIER_LENGTH)
+    }
+
+    fun formatExportPackName(baseName: String, partIndex: Int, totalParts: Int): String {
+        val cleanBase = extractBaseTitle(baseName).ifEmpty { baseName.trim() }
+        if (totalParts <= 1) return cleanBase.take(PackSplitter.MAX_IDENTIFIER_LENGTH)
+        val suffix = " $partIndex/$totalParts"
         val maxBaseLen = (PackSplitter.MAX_IDENTIFIER_LENGTH - suffix.length).coerceAtLeast(1)
         return cleanBase.take(maxBaseLen) + suffix
     }

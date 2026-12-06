@@ -12,6 +12,7 @@ import com.tg2wa.stickers.util.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
@@ -47,6 +48,11 @@ data class DownloadedSticker(
 data class ParallelDownloadResult(
     val downloaded: List<DownloadedSticker>,
     val failedCount: Int
+)
+
+data class StreamedDownloadItem(
+    val index: Int,
+    val downloaded: DownloadedSticker?
 )
 
 class ProxyApiClient(
@@ -322,6 +328,57 @@ class ProxyApiClient(
             throw ProxyApiException("DOWNLOAD_FAILED", "Failed to download any stickers in this pack.")
         }
         ParallelDownloadResult(downloaded = succeeded, failedCount = failedCount)
+    }
+
+    suspend fun streamPackDownloads(
+        stickers: List<TelegramStickerDto>,
+        tempDir: File,
+        baseUrl: String = BuildConfig.PROXY_BASE_URL,
+        concurrency: Int = DEFAULT_DOWNLOAD_CONCURRENCY,
+        botToken: String = "",
+        channel: SendChannel<StreamedDownloadItem>,
+        onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
+    ): Int = coroutineScope {
+        val semaphore = Semaphore(concurrency)
+        val completed = AtomicInteger(0)
+        val succeeded = AtomicInteger(0)
+        val total = stickers.size
+
+        try {
+            stickers.mapIndexed { index, sticker ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val format = StickerFormat.fromTelegramFlags(
+                            isAnimated = sticker.isAnimated,
+                            isVideo = sticker.isVideo
+                        )
+                        val destFile = File(tempDir, "${index}.${format.extension}")
+                        val downloaded = runCatching {
+                            downloadStickerFile(sticker.fileId, destFile, baseUrl, botToken = botToken)
+                            DownloadedSticker(dto = sticker, format = format, file = destFile)
+                        }.onFailure {
+                            destFile.delete()
+                        }.getOrNull()
+
+                        if (downloaded != null) {
+                            succeeded.incrementAndGet()
+                        }
+                        channel.send(StreamedDownloadItem(index = index, downloaded = downloaded))
+
+                        val done = completed.incrementAndGet()
+                        onProgress(done, total)
+                    }
+                }
+            }.awaitAll()
+        } finally {
+            channel.close()
+        }
+
+        val okCount = succeeded.get()
+        if (okCount == 0 && total > 0) {
+            throw ProxyApiException("DOWNLOAD_FAILED", "Failed to download any stickers in this pack.")
+        }
+        total - okCount
     }
 
     private fun buildRequest(url: String): Request = Request.Builder()

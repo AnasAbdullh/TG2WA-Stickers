@@ -14,11 +14,15 @@ import android.net.Uri
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.test.core.app.ApplicationProvider
+import com.tg2wa.stickers.ProxySettingsStore
 import com.tg2wa.stickers.data.backup.BackupManager
 import com.tg2wa.stickers.data.local.AppDatabase
 import com.tg2wa.stickers.data.local.StickerEntity
 import com.tg2wa.stickers.data.local.StickerPackEntity
+import com.tg2wa.stickers.data.remote.DownloadedSticker
 import com.tg2wa.stickers.data.remote.ProxyApiClient
+import com.tg2wa.stickers.data.remote.StreamedDownloadItem
+import com.tg2wa.stickers.data.remote.dto.TelegramStickerDto
 import com.tg2wa.stickers.data.repository.StickerPackRepository
 import com.tg2wa.stickers.domain.converter.ConversionEngine
 import com.tg2wa.stickers.domain.converter.FfmpegExecutionResult
@@ -34,6 +38,7 @@ import com.tg2wa.stickers.domain.converter.WebmVideoConverter
 import com.tg2wa.stickers.domain.converter.WebpInspector
 import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
 import com.tg2wa.stickers.domain.model.PackActionMode
+import com.tg2wa.stickers.domain.model.StickerFormat
 import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
@@ -43,12 +48,16 @@ import com.tg2wa.stickers.ui.detail.SequentialNextStep
 import com.tg2wa.stickers.ui.home.HomeViewModel
 import com.tg2wa.stickers.ui.home.InlineUpdateState
 import com.tg2wa.stickers.ui.home.PackFilter
+import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.LatestReleaseInfo
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.IncomingShareAction
 import com.tg2wa.stickers.util.ShareIntentParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -585,15 +594,17 @@ class CustomPackFeaturesTest {
         assertEquals(35, groups.single().totalSelectedStickers)
         assertEquals("Custom Stickers", groups.single().baseTitle)
 
-        // Updating name & publisher on Part 1 updates both siblings preserving suffixes
-        repo.updatePackMetadata(observed[0].identifier, "Holiday Pack (1/2)", "New Studio")
+        // Updating name & publisher on Part 1 keeps clean base name across both siblings
+        repo.updatePackMetadata(observed[0].identifier, "Holiday Pack (Animated 1/2)", "New Studio")
         val renamed = PackGroupHelper.sortParts(repo.observeAllPacks().first {
             it.any { p -> p.publisher == "New Studio" }
         })
-        assertEquals("Holiday Pack (1/2)", renamed[0].name)
-        assertEquals("Holiday Pack (2/2)", renamed[1].name)
+        assertEquals("Holiday Pack", renamed[0].name)
+        assertEquals("Holiday Pack", renamed[1].name)
         assertEquals("New Studio", renamed[0].publisher)
         assertEquals("New Studio", renamed[1].publisher)
+        assertEquals("Holiday Pack 1/2", PackGroupHelper.formatExportPackName(renamed[0].name, 1, 2))
+        assertEquals("Holiday Pack 2/2", PackGroupHelper.formatExportPackName(renamed[1].name, 2, 2))
     }
 
     @Test
@@ -773,6 +784,130 @@ class CustomPackFeaturesTest {
         assertEquals(1, HomeViewModel.filterGroupsByQueryAndChip(groups, "", PackFilter.ADDED).size)
         assertEquals(1, HomeViewModel.filterGroupsByQueryAndChip(groups, "", PackFilter.ANIMATED).size)
         assertEquals(1, HomeViewModel.filterGroupsByQueryAndChip(groups, "", PackFilter.STATIC).size)
+    }
+
+    @Test
+    fun `ThemeMode resolves storage values and persists in ProxySettingsStore`() {
+        assertEquals(ThemeMode.SYSTEM, ThemeMode.fromStorage(null))
+        assertEquals(ThemeMode.SYSTEM, ThemeMode.fromStorage("unknown"))
+        assertEquals(ThemeMode.DARK, ThemeMode.fromStorage("dark"))
+        assertEquals(ThemeMode.LIGHT, ThemeMode.fromStorage("LIGHT"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ProxySettingsStore(context)
+        assertEquals(ThemeMode.SYSTEM, store.getThemeMode())
+        store.setThemeMode(ThemeMode.LIGHT)
+        assertEquals(ThemeMode.LIGHT, store.getThemeMode())
+        store.setThemeMode(ThemeMode.DARK)
+        assertEquals(ThemeMode.DARK, store.getThemeMode())
+        store.setThemeMode(ThemeMode.SYSTEM)
+        assertEquals(ThemeMode.SYSTEM, store.getThemeMode())
+    }
+
+    @Test
+    fun `static and animated WebP passthrough skips FFmpeg and preserves bytes`() = runBlocking {
+        var ffmpegInvoked = false
+        val failingRunner = FfmpegRunner {
+            ffmpegInvoked = true
+            FfmpegExecutionResult(false, 1, "Should not run on passthrough")
+        }
+        val staticConverter = StaticWebpConverter(failingRunner, tempFolder.root)
+        val animConverter = WebmVideoConverter(failingRunner, tempFolder.root)
+
+        val validStatic = TestMediaFixtures.writeStaticWebp(
+            File(tempFolder.root, "in_static.webp"),
+            width = 512,
+            height = 512,
+            size = 24_000
+        )
+        val outStatic = File(tempFolder.root, "out_static.webp")
+        val staticRes = staticConverter.convert(validStatic, outStatic)
+        assertTrue(staticRes.isSuccess)
+        assertFalse(ffmpegInvoked)
+        assertEquals(validStatic.readBytes().toList(), outStatic.readBytes().toList())
+
+        val validAnim = TestMediaFixtures.writeAnimatedWebp(
+            File(tempFolder.root, "in_anim.webp"),
+            frameDurationsMs = listOf(80, 80, 80),
+            targetSize = 150_000
+        )
+        val outAnim = File(tempFolder.root, "out_anim.webp")
+        val animRes = animConverter.convert(validAnim, outAnim)
+        assertTrue(animRes.isSuccess)
+        assertFalse(ffmpegInvoked)
+        assertEquals(validAnim.readBytes().toList(), outAnim.readBytes().toList())
+    }
+
+    @Test
+    fun `streaming conversion preserves exact sticker order even when items arrive out of order`() = runBlocking {
+        val permanentRoot = tempFolder.newFolder("stream_root")
+        val inDir = tempFolder.newFolder("stream_in")
+        val runner = FfmpegRunner { args ->
+            val target = File(args.last())
+            val b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+            b.eraseColor(Color.GREEN)
+            target.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            b.recycle()
+            FfmpegExecutionResult(true, 0, "")
+        }
+        val engine = ConversionEngine(
+            staticWebpConverter = StaticWebpConverter(runner, tempFolder.root),
+            webmVideoConverter = WebmVideoConverter(runner, tempFolder.root),
+            tgsVectorConverter = TgsVectorConverter(tempFolder.root, runner),
+            trayIconGenerator = TrayIconGenerator(tempFolder.root, runner),
+            permanentStickersRoot = permanentRoot,
+            conversionConcurrency = 3,
+            staticConcurrency = 4,
+            animatedConcurrency = 2
+        )
+
+        val inputs = (0..5).map { idx ->
+            val file = TestMediaFixtures.writeStaticWebp(
+                File(inDir, "src_$idx.webp"),
+                width = 512,
+                height = 512,
+                size = 10_000 + idx * 1_000
+            )
+            DownloadedSticker(
+                dto = TelegramStickerDto(
+                    fileId = "id_$idx",
+                    fileUniqueId = "u_$idx",
+                    emoji = "😀",
+                    isAnimated = false,
+                    isVideo = false
+                ),
+                format = StickerFormat.STATIC_WEBP,
+                file = file
+            )
+        }
+
+        val channel = Channel<StreamedDownloadItem>(Channel.UNLIMITED)
+        launch {
+            for (idx in (0..5).reversed()) {
+                if (idx == 2) delay(20)
+                channel.send(StreamedDownloadItem(index = idx, downloaded = inputs[idx]))
+            }
+            channel.close()
+        }
+
+        val output = engine.convertAndPackageStreaming(
+            tgName = "OrderStream",
+            tgTitle = "Order Stream",
+            totalStickerCount = 6,
+            promoteMinorStaticUpfront = false,
+            incomingChannel = channel,
+            onConvertProgress = { _, _ -> },
+            onValidating = {}
+        )
+
+        assertEquals(1, output.packs.size)
+        val bundle = output.packs.single()
+        assertEquals("Order Stream", bundle.pack.name)
+        assertEquals(6, bundle.stickers.size)
+        for (idx in 0..5) {
+            val outSticker = File(bundle.stagedDir, "$idx.webp")
+            assertEquals(10_000L + idx * 1_000L, outSticker.length())
+        }
     }
 
     private fun createEngine(root: File): ConversionEngine {

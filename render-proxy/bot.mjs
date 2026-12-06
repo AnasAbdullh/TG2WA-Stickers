@@ -18,6 +18,7 @@ const STICKER_PACK_URL_REGEX =
   /(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:addstickers|addemoji)\/([a-zA-Z0-9_]{1,64})(?:[/?#][^\s]*)?/i;
 
 const MAX_STICKERS_PER_CHUNK = 30;
+const MAX_MEDIA_GROUP_ITEMS = 10;
 const BATCH_SIZE = 3;
 const PROGRESS_THROTTLE_MS = 3500;
 const MAX_STATIC_WEBP_BYTES = 100 * 1024;
@@ -206,49 +207,62 @@ function getMessages(lang) {
   };
 }
 
-function buildDocumentCaption({
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function buildSummaryKeyboard(lang) {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text:
+            lang === "ar"
+              ? "🤖 تطبيق أندرويد (دعم كامل للمتحركة)"
+              : "🤖 Android App (Full Animated Support)",
+          url: ANDROID_RELEASES_URL,
+        },
+      ],
+    ],
+  };
+}
+
+function buildSummaryMessage({
   lang,
   title,
-  partIndex,
+  totalStickers,
   totalParts,
-  count,
   hasAnimatedOrVideo,
 }) {
-  const partLabelEn = totalParts > 1 ? ` (Part ${partIndex}/${totalParts})` : "";
-  const partLabelAr = totalParts > 1 ? ` (الجزء ${partIndex}/${totalParts})` : "";
-  const safeTitle = String(title || "Stickers").slice(0, 80);
-
-  const lines = [];
+  const safeTitle = escapeHtml(String(title || "Stickers").slice(0, 80));
   if (lang === "ar") {
-    lines.push(`✨ ${safeTitle}${partLabelAr} (${count} ملصق)`);
-    lines.push(
-      "📱 للآيفون: افتح الملف في Sticker Maker Studio لإضافته إلى واتساب."
-    );
-    lines.push(`🤖 للأندرويد (دعم كامل للمتحركة): ${ANDROID_RELEASES_URL}`);
+    const partsLabel = totalParts === 1 ? "ملف واحد" : `${totalParts} أجزاء`;
+    const lines = [
+      `✅ <b>${safeTitle}</b> (${totalStickers} ملصقاً • ${partsLabel})`,
+      "📱 <b>آيفون:</b> اضغط على الملف ← مشاركة ← <b>Sticker Maker Studio</b>",
+    ];
     if (hasAnimatedOrVideo) {
       lines.push(
-        "ℹ️ ملاحظة v1: تم تحويل الملصقات المتحركة/الفيديو كصور ثابتة من المصغّرات."
+        "ℹ️ <i>ملاحظة v1:</i> تم تحويل الملصقات المتحركة/الفيديو كصور ثابتة من المصغّرات."
       );
     }
+    return lines.join("\n");
+  }
+
+  const partsLabel = totalParts === 1 ? "1 file" : `${totalParts} parts`;
+  const lines = [
+    `✅ <b>${safeTitle}</b> (${totalStickers} stickers • ${partsLabel})`,
+    "📱 <b>iPhone:</b> Tap file → Share → <b>Sticker Maker Studio</b>",
+  ];
+  if (hasAnimatedOrVideo) {
     lines.push(
-      `🍏 iOS: Open in Sticker Maker Studio • 🤖 Android: ${ANDROID_RELEASES_URL}`
-    );
-  } else {
-    lines.push(`✨ ${safeTitle}${partLabelEn} (${count} stickers)`);
-    lines.push(
-      "📱 iPhone: Tap file → Share → Sticker Maker Studio to add to WhatsApp."
-    );
-    lines.push(`🤖 Android APK (full animated/video): ${ANDROID_RELEASES_URL}`);
-    if (hasAnimatedOrVideo) {
-      lines.push(
-        "ℹ️ v1 note: .tgs/.webm stickers were converted using static thumbnails."
-      );
-    }
-    lines.push(
-      "🇸🇦 للآيفون: افتح الملف في Sticker Maker Studio • للأندرويد: الرابط أعلاه"
+      "ℹ️ <i>v1 note:</i> Animated/video stickers were converted using static thumbnails."
     );
   }
-  return lines.join("\n").slice(0, 1024);
+  return lines.join("\n");
 }
 
 export async function registerTelegramWebhook(env = process.env, fetchImpl = globalThis.fetch) {
@@ -417,7 +431,7 @@ export function createTelegramBot(
     return Buffer.from(arrayBuf);
   }
 
-  async function sendWastickersDocument({ chatId, filename, zipBuffer, caption }) {
+  async function sendWastickersDocument({ chatId, filename, zipBuffer }) {
     const token = getBotToken();
     const form = new FormData();
     form.append("chat_id", String(chatId));
@@ -426,7 +440,6 @@ export function createTelegramBot(
       new Blob([zipBuffer], { type: "application/octet-stream" }),
       filename
     );
-    form.append("caption", caption);
 
     const resp = await fetchImpl(
       `https://api.telegram.org/bot${token}/sendDocument`,
@@ -438,6 +451,39 @@ export function createTelegramBot(
     const json = await resp.json().catch(() => null);
     if (!resp.ok || !json?.ok) {
       throw new Error(json?.description || `sendDocument HTTP ${resp.status}`);
+    }
+    return json.result;
+  }
+
+  async function sendWastickersMediaGroup({ chatId, items }) {
+    const token = getBotToken();
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+
+    const media = items.map((item, idx) => {
+      const attachKey = `file${idx}`;
+      form.append(
+        attachKey,
+        new Blob([item.zipBuffer], { type: "application/octet-stream" }),
+        item.filename
+      );
+      return {
+        type: "document",
+        media: `attach://${attachKey}`,
+      };
+    });
+    form.append("media", JSON.stringify(media));
+
+    const resp = await fetchImpl(
+      `https://api.telegram.org/bot${token}/sendMediaGroup`,
+      {
+        method: "POST",
+        body: form,
+      }
+    );
+    const json = await resp.json().catch(() => null);
+    if (!resp.ok || !json?.ok) {
+      throw new Error(json?.description || `sendMediaGroup HTTP ${resp.status}`);
     }
     return json.result;
   }
@@ -541,28 +587,20 @@ export function createTelegramBot(
       }
       const trayPngBuffer = await generateTrayPng(traySource);
 
+      const totalConverted = convertedBuffers.length;
       const chunks = chunkArray(convertedBuffers, MAX_STICKERS_PER_CHUNK);
       const packTitle = String(set.title || packName).trim();
       const safeFileBase = packName.replace(/[^a-zA-Z0-9_-]/g, "_");
 
-      for (let idx = 0; idx < chunks.length; idx += 1) {
-        const partNum = idx + 1;
-        await safeEditMessage(
-          chatId,
-          statusMessageId,
-          msg.packaging(partNum, chunks.length)
-        );
-
-        const chunkTitle =
-          chunks.length > 1 ? `${packTitle} (${partNum}/${chunks.length})` : packTitle;
+      if (chunks.length === 1) {
+        await safeEditMessage(chatId, statusMessageId, msg.packaging(1, 1));
         const zipBuffer = await buildWastickersZip({
-          title: chunkTitle,
+          title: packTitle,
           author: AUTHOR_NAME,
           trayPngBuffer,
-          stickerBuffers: chunks[idx],
+          stickerBuffers: chunks[0],
         });
 
-        // Write & immediately unlink temp file if needed or send directly from buffer
         const tempZipPath = path.join(
           jobTempDir,
           `${crypto.randomUUID()}.wastickers`
@@ -570,37 +608,68 @@ export function createTelegramBot(
         await fs.writeFile(tempZipPath, zipBuffer);
         await fs.unlink(tempZipPath).catch(() => {});
 
-        const filename =
-          chunks.length > 1
-            ? `${safeFileBase}_part${partNum}.wastickers`
-            : `${safeFileBase}.wastickers`;
-
-        const caption = buildDocumentCaption({
-          lang,
-          title: packTitle,
-          partIndex: partNum,
-          totalParts: chunks.length,
-          count: chunks[idx].length,
-          hasAnimatedOrVideo,
-        });
-
         await sendWastickersDocument({
           chatId,
-          filename,
+          filename: `${safeFileBase}.wastickers`,
           zipBuffer,
-          caption,
         });
+        chunks[0] = null;
+      } else {
+        const chunkGroups = chunkArray(
+          chunks.map((stickerBuffers, idx) => ({ partNum: idx + 1, stickerBuffers })),
+          MAX_MEDIA_GROUP_ITEMS
+        );
 
-        // Release chunk buffer references promptly
-        chunks[idx] = null;
+        for (const group of chunkGroups) {
+          const mediaItems = [];
+          for (const entry of group) {
+            await safeEditMessage(
+              chatId,
+              statusMessageId,
+              msg.packaging(entry.partNum, chunks.length)
+            );
+            const zipBuffer = await buildWastickersZip({
+              title: `${packTitle} (${entry.partNum}/${chunks.length})`,
+              author: AUTHOR_NAME,
+              trayPngBuffer,
+              stickerBuffers: entry.stickerBuffers,
+            });
+            const tempZipPath = path.join(
+              jobTempDir,
+              `${crypto.randomUUID()}.wastickers`
+            );
+            await fs.writeFile(tempZipPath, zipBuffer);
+            await fs.unlink(tempZipPath).catch(() => {});
+
+            mediaItems.push({
+              filename: `${safeFileBase}_part${entry.partNum}.wastickers`,
+              zipBuffer,
+            });
+            chunks[entry.partNum - 1] = null;
+          }
+
+          await sendWastickersMediaGroup({ chatId, items: mediaItems });
+        }
       }
 
-      await safeEditMessage(
-        chatId,
-        statusMessageId,
-        msg.done(chunks.length),
-        buildInlineKeyboard(lang)
-      );
+      await tgCall("deleteMessage", {
+        chat_id: chatId,
+        message_id: statusMessageId,
+      }).catch(() => {});
+
+      await tgCall("sendMessage", {
+        chat_id: chatId,
+        text: buildSummaryMessage({
+          lang,
+          title: packTitle,
+          totalStickers: totalConverted,
+          totalParts: chunks.length,
+          hasAnimatedOrVideo,
+        }),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        reply_markup: buildSummaryKeyboard(lang),
+      });
     } catch {
       await safeEditMessage(chatId, statusMessageId, msg.failed);
     } finally {

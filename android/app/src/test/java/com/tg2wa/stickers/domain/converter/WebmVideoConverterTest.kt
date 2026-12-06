@@ -15,7 +15,7 @@ class WebmVideoConverterTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `ffmpeg command places libvpx-vp9 before input, uses libwebp_anim, cfr, format=rgba before pad, and compression_level 2`() {
+    fun `ffmpeg command places libvpx-vp9 before input, uses libwebp_anim, cfr, format=rgba before pad, threads 2, and compression_level 1`() {
         val converter = WebmVideoConverter(FfmpegRunner { FfmpegExecutionResult(true, 0, "") })
         val input = File(tempFolder.root, "in.webm")
         val output = File(tempFolder.root, "out.webp")
@@ -28,7 +28,10 @@ class WebmVideoConverterTest {
         assertEquals("-c:v", args[firstCodecIdx - 1])
 
         assertTrue(args.contains("libwebp_anim"))
-        assertEquals("2", args[args.indexOf("-compression_level") + 1])
+        assertEquals("1", args[args.indexOf("-compression_level") + 1])
+        assertEquals("70", args[args.indexOf("-q:v") + 1])
+        assertEquals("15", args[args.indexOf("-r") + 1])
+        assertEquals("2", args[args.indexOf("-threads") + 1])
         assertEquals("9.5", args[args.indexOf("-t") + 1])
 
         val vf = args[args.indexOf("-vf") + 1]

@@ -27,6 +27,11 @@ class StaticWebpConverter(
                 }
                 outputFile.parentFile?.mkdirs()
 
+                if (WhatsAppValidationSpec.isValidStaticSticker(inputFile)) {
+                    inputFile.copyTo(outputFile, overwrite = true)
+                    return@runCatching outputFile
+                }
+
                 val decoded = decodeStaticBitmap(inputFile)
                     ?: error("Failed to decode static sticker: ${inputFile.name}")
 
@@ -131,16 +136,39 @@ class StaticWebpConverter(
         }
 
     private fun decodeStaticBitmap(file: File): Bitmap? {
+        val targetDim = WhatsAppValidationSpec.STICKER_DIMENSION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val decoded = runCatching {
                 val source = ImageDecoder.createSource(file)
-                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val srcW = info.size.width.coerceAtLeast(1)
+                    val srcH = info.size.height.coerceAtLeast(1)
+                    if (srcW > targetDim || srcH > targetDim) {
+                        val scale = min(targetDim.toFloat() / srcW, targetDim.toFloat() / srcH)
+                        val dstW = (srcW * scale).toInt().coerceAtLeast(1)
+                        val dstH = (srcH * scale).toInt().coerceAtLeast(1)
+                        decoder.setTargetSize(dstW, dstH)
+                    }
                 }
             }.getOrNull()
             if (decoded != null) return decoded
         }
-        return BitmapFactory.decodeFile(file.absolutePath)
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        var inSampleSize = 1
+        if (boundsOpts.outWidth > targetDim || boundsOpts.outHeight > targetDim) {
+            val halfW = boundsOpts.outWidth / 2
+            val halfH = boundsOpts.outHeight / 2
+            while (halfW / inSampleSize >= targetDim && halfH / inSampleSize >= targetDim) {
+                inSampleSize *= 2
+            }
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
     }
 
     companion object {

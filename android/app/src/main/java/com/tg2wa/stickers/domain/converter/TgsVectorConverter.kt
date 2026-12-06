@@ -151,10 +151,12 @@ class TgsVectorConverter(
             "-i", inputPattern,
             "-t", String.format(Locale.US, "%.1f", pass.maxDurationSeconds),
             "-vf", filtergraph,
+            "-threads", "2",
             "-c:v", codec,
             "-lossless", "0",
             "-compression_level", pass.compressionLevel.toString(),
             "-q:v", pass.quality.toString(),
+            "-r", pass.fps.toString(),
             "-loop", "0",
             "-an",
             "-fps_mode", "cfr",
@@ -167,9 +169,10 @@ class TgsVectorConverter(
         const val MAX_DURATION_CAP_SECONDS = 9.5
 
         val ADAPTIVE_LADDER = listOf(
-            CompressionPass(fps = 15, quality = 50, maxDurationSeconds = 9.5, compressionLevel = 2),
-            CompressionPass(fps = 12, quality = 35, maxDurationSeconds = 9.5, compressionLevel = 3),
-            CompressionPass(fps = 10, quality = 22, maxDurationSeconds = 8.0, compressionLevel = 3),
+            CompressionPass(fps = 15, quality = 70, maxDurationSeconds = 9.5, compressionLevel = 1),
+            CompressionPass(fps = 15, quality = 45, maxDurationSeconds = 9.5, compressionLevel = 2),
+            CompressionPass(fps = 12, quality = 30, maxDurationSeconds = 8.5, compressionLevel = 2),
+            CompressionPass(fps = 10, quality = 20, maxDurationSeconds = 6.5, compressionLevel = 3),
             CompressionPass(fps = 8, quality = 15, maxDurationSeconds = 5.0, compressionLevel = 3)
         )
     }

@@ -3,15 +3,18 @@ package com.tg2wa.stickers.domain.converter
 import com.tg2wa.stickers.data.local.StickerEntity
 import com.tg2wa.stickers.data.local.StickerPackEntity
 import com.tg2wa.stickers.data.remote.DownloadedSticker
+import com.tg2wa.stickers.data.remote.StreamedDownloadItem
 import com.tg2wa.stickers.domain.model.StickerFormat
 import com.tg2wa.stickers.domain.splitter.PackSplitter
 import com.tg2wa.stickers.domain.splitter.SplitCandidate
 import com.tg2wa.stickers.domain.splitter.SplitRejectionReason
 import com.tg2wa.stickers.util.AppLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -52,7 +55,9 @@ class ConversionEngine(
     private val tgsVectorConverter: TgsVectorConverter,
     private val trayIconGenerator: TrayIconGenerator,
     private val permanentStickersRoot: File,
-    private val conversionConcurrency: Int = defaultConversionConcurrency()
+    private val conversionConcurrency: Int = defaultConversionConcurrency(),
+    private val staticConcurrency: Int = defaultStaticConcurrency(),
+    private val animatedConcurrency: Int = minOf(3, maxOf(2, conversionConcurrency))
 ) {
 
     suspend fun convertAndPackage(
@@ -82,47 +87,28 @@ class ConversionEngine(
             val totalToConvert = downloadedStickers.size
             val convertedCounter = AtomicInteger(0)
             val progressMutex = Mutex()
-            val semaphore = Semaphore(conversionConcurrency.coerceAtLeast(1))
+            val staticSemaphore = Semaphore(staticConcurrency.coerceIn(1, 6))
+            val animatedSemaphore = Semaphore(animatedConcurrency.coerceIn(1, 3))
 
             val convertedResults = coroutineScope {
                 downloadedStickers.mapIndexed { index, downloaded ->
                     async {
-                        semaphore.withPermit {
+                        val promoteThis = promoteMinorStaticUpfront && downloaded.format == StickerFormat.STATIC_WEBP
+                        val targetAnimated = downloaded.format.isAnimated || promoteThis
+                        val gate = if (targetAnimated) animatedSemaphore else staticSemaphore
+                        gate.withPermit {
                             coroutineContext.ensureActive()
-                            val stagedOutput = File(rawStagingDir, "$index.webp")
-                            val promoteThis = promoteMinorStaticUpfront && downloaded.format == StickerFormat.STATIC_WEBP
-                            val targetAnimated = downloaded.format.isAnimated || promoteThis
-
-                            val result = when {
-                                promoteThis ->
-                                    staticWebpConverter.convertToSingleFrameAnimatedWebp(downloaded.file, stagedOutput)
-                                downloaded.format == StickerFormat.STATIC_WEBP ->
-                                    staticWebpConverter.convert(downloaded.file, stagedOutput)
-                                downloaded.format == StickerFormat.VIDEO_WEBM ->
-                                    webmVideoConverter.convert(downloaded.file, stagedOutput)
-                                downloaded.format == StickerFormat.ANIMATED_TGS ->
-                                    tgsVectorConverter.convert(downloaded.file, stagedOutput)
-                                else -> Result.failure(IllegalStateException("Unsupported format"))
-                            }
-
+                            val item = convertDownloadedSticker(
+                                index = index,
+                                downloaded = downloaded,
+                                rawStagingDir = rawStagingDir,
+                                promoteThis = promoteThis
+                            )
                             val done = convertedCounter.incrementAndGet()
                             progressMutex.withLock {
                                 onConvertProgress(done, totalToConvert)
                             }
-
-                            val saved = result.getOrNull()
-                            if (saved != null && isValidStickerOutput(saved, targetAnimated)) {
-                                ConvertedStickerItem(
-                                    originalIndex = index,
-                                    emoji = downloaded.dto.emoji,
-                                    sourceFile = downloaded.file,
-                                    convertedFile = saved,
-                                    isAnimated = targetAnimated
-                                )
-                            } else {
-                                stagedOutput.delete()
-                                null
-                            }
+                            item
                         }
                     }
                 }.awaitAll()
@@ -133,24 +119,7 @@ class ConversionEngine(
             val validItems = convertedResults.filterNotNull().sortedBy { it.originalIndex }.toMutableList()
             val skippedCount = downloadedFailedCount + (downloadedStickers.size - validItems.size)
 
-            // Rescue 1-2 surviving static stickers if animated stickers also survived conversion
-            val survivingAnimCount = validItems.count { it.isAnimated }
-            val survivingStaticIndices = validItems.indices.filter { !validItems[it].isAnimated }
-            if (survivingAnimCount > 0 && survivingStaticIndices.size in 1..2) {
-                for (idx in survivingStaticIndices) {
-                    val item = validItems[idx]
-                    val promotedFile = File(rawStagingDir, "${item.originalIndex}_anim.webp")
-                    val promoted = staticWebpConverter
-                        .convertToSingleFrameAnimatedWebp(item.sourceFile, promotedFile)
-                        .getOrNull()
-                    if (promoted != null && isValidStickerOutput(promoted, isAnimatedPack = true)) {
-                        item.convertedFile.delete()
-                        validItems[idx] = item.copy(convertedFile = promoted, isAnimated = true)
-                    } else {
-                        promotedFile.delete()
-                    }
-                }
-            }
+            rescueMinorStaticItems(validItems, rawStagingDir)
 
             packageValidatedItems(
                 tgName = tgName,
@@ -168,6 +137,153 @@ class ConversionEngine(
         } catch (t: Throwable) {
             stagingRoot.deleteRecursively()
             throw t
+        }
+    }
+
+    suspend fun convertAndPackageStreaming(
+        tgName: String,
+        tgTitle: String,
+        totalStickerCount: Int,
+        promoteMinorStaticUpfront: Boolean,
+        incomingChannel: ReceiveChannel<StreamedDownloadItem>,
+        publisher: String = DEFAULT_PUBLISHER,
+        onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
+        onValidating: suspend () -> Unit
+    ): ConversionOutput = withContext(Dispatchers.Default) {
+        val stagingRoot = File(permanentStickersRoot, ".staging_${UUID.randomUUID()}").apply {
+            mkdirs()
+        }
+        val rawStagingDir = File(stagingRoot, "raw").apply { mkdirs() }
+        val packsStagingDir = File(stagingRoot, "packs").apply { mkdirs() }
+
+        try {
+            val convertedCounter = AtomicInteger(0)
+            val downloadedCount = AtomicInteger(0)
+            val downloadFailedCount = AtomicInteger(0)
+            val progressMutex = Mutex()
+            val staticSemaphore = Semaphore(staticConcurrency.coerceIn(1, 6))
+            val animatedSemaphore = Semaphore(animatedConcurrency.coerceIn(1, 3))
+
+            val convertedResults = coroutineScope {
+                val tasks = mutableListOf<Deferred<ConvertedStickerItem?>>()
+                for (event in incomingChannel) {
+                    val downloaded = event.downloaded
+                    if (downloaded == null) {
+                        downloadFailedCount.incrementAndGet()
+                        continue
+                    }
+                    downloadedCount.incrementAndGet()
+                    tasks += async {
+                        val promoteThis =
+                            promoteMinorStaticUpfront && downloaded.format == StickerFormat.STATIC_WEBP
+                        val targetAnimated = downloaded.format.isAnimated || promoteThis
+                        val gate = if (targetAnimated) animatedSemaphore else staticSemaphore
+                        gate.withPermit {
+                            coroutineContext.ensureActive()
+                            val item = convertDownloadedSticker(
+                                index = event.index,
+                                downloaded = downloaded,
+                                rawStagingDir = rawStagingDir,
+                                promoteThis = promoteThis
+                            )
+                            val done = convertedCounter.incrementAndGet()
+                            val totalTarget = totalStickerCount.coerceAtLeast(done)
+                            progressMutex.withLock {
+                                onConvertProgress(done, totalTarget)
+                            }
+                            item
+                        }
+                    }
+                }
+                tasks.awaitAll()
+            }
+
+            if (downloadedCount.get() == 0) {
+                error("No convertible stickers found in this Telegram pack.")
+            }
+
+            onValidating()
+
+            val validItems = convertedResults.filterNotNull().sortedBy { it.originalIndex }.toMutableList()
+            val skippedCount = downloadFailedCount.get() + (downloadedCount.get() - validItems.size)
+
+            rescueMinorStaticItems(validItems, rawStagingDir)
+
+            packageValidatedItems(
+                tgName = tgName,
+                tgTitle = tgTitle,
+                validItems = validItems,
+                skippedCount = skippedCount,
+                publisher = publisher,
+                stagingRoot = stagingRoot,
+                rawStagingDir = rawStagingDir,
+                packsStagingDir = packsStagingDir
+            )
+        } catch (ce: CancellationException) {
+            stagingRoot.deleteRecursively()
+            throw ce
+        } catch (t: Throwable) {
+            stagingRoot.deleteRecursively()
+            throw t
+        }
+    }
+
+    private suspend fun convertDownloadedSticker(
+        index: Int,
+        downloaded: DownloadedSticker,
+        rawStagingDir: File,
+        promoteThis: Boolean
+    ): ConvertedStickerItem? {
+        val stagedOutput = File(rawStagingDir, "$index.webp")
+        val targetAnimated = downloaded.format.isAnimated || promoteThis
+
+        val result = when {
+            promoteThis ->
+                staticWebpConverter.convertToSingleFrameAnimatedWebp(downloaded.file, stagedOutput)
+            downloaded.format == StickerFormat.STATIC_WEBP ->
+                staticWebpConverter.convert(downloaded.file, stagedOutput)
+            downloaded.format == StickerFormat.VIDEO_WEBM ->
+                webmVideoConverter.convert(downloaded.file, stagedOutput)
+            downloaded.format == StickerFormat.ANIMATED_TGS ->
+                tgsVectorConverter.convert(downloaded.file, stagedOutput)
+            else -> Result.failure(IllegalStateException("Unsupported format"))
+        }
+
+        val saved = result.getOrNull()
+        return if (saved != null && isValidStickerOutput(saved, targetAnimated)) {
+            ConvertedStickerItem(
+                originalIndex = index,
+                emoji = downloaded.dto.emoji,
+                sourceFile = downloaded.file,
+                convertedFile = saved,
+                isAnimated = targetAnimated
+            )
+        } else {
+            stagedOutput.delete()
+            null
+        }
+    }
+
+    private suspend fun rescueMinorStaticItems(
+        validItems: MutableList<ConvertedStickerItem>,
+        rawStagingDir: File
+    ) {
+        val survivingAnimCount = validItems.count { it.isAnimated }
+        val survivingStaticIndices = validItems.indices.filter { !validItems[it].isAnimated }
+        if (survivingAnimCount > 0 && survivingStaticIndices.size in 1..2) {
+            for (idx in survivingStaticIndices) {
+                val item = validItems[idx]
+                val promotedFile = File(rawStagingDir, "${item.originalIndex}_anim.webp")
+                val promoted = staticWebpConverter
+                    .convertToSingleFrameAnimatedWebp(item.sourceFile, promotedFile)
+                    .getOrNull()
+                if (promoted != null && isValidStickerOutput(promoted, isAnimatedPack = true)) {
+                    item.convertedFile.delete()
+                    validItems[idx] = item.copy(convertedFile = promoted, isAnimated = true)
+                } else {
+                    promotedFile.delete()
+                }
+            }
         }
     }
 
@@ -193,15 +309,17 @@ class ConversionEngine(
             val totalToConvert = localInputs.size
             val convertedCounter = AtomicInteger(0)
             val progressMutex = Mutex()
-            val semaphore = Semaphore(conversionConcurrency.coerceAtLeast(1))
+            val staticSemaphore = Semaphore(staticConcurrency.coerceIn(1, 6))
+            val animatedSemaphore = Semaphore(animatedConcurrency.coerceIn(1, 3))
 
             val convertedResults = coroutineScope {
                 localInputs.mapIndexed { index, input ->
                     async {
-                        semaphore.withPermit {
+                        val targetAnimated = input.kind.isAnimated
+                        val gate = if (targetAnimated) animatedSemaphore else staticSemaphore
+                        gate.withPermit {
                             coroutineContext.ensureActive()
                             val stagedOutput = File(rawStagingDir, "$index.webp")
-                            val targetAnimated = input.kind.isAnimated
 
                             val result = when (input.kind) {
                                 LocalMediaKind.STATIC_IMAGE ->
@@ -433,7 +551,10 @@ class ConversionEngine(
         const val DEFAULT_PUBLISHER = "TG2WA Converter"
 
         fun defaultConversionConcurrency(): Int =
-            minOf(4, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
+            minOf(3, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
+
+        fun defaultStaticConcurrency(): Int =
+            minOf(6, maxOf(4, Runtime.getRuntime().availableProcessors()))
 
         fun sanitizeEmojis(rawEmoji: String?): String {
             val cleaned = rawEmoji?.trim().orEmpty()

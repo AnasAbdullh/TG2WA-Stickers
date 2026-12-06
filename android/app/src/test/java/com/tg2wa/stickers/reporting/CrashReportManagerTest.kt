@@ -1,5 +1,7 @@
 package com.tg2wa.stickers.reporting
 
+import com.tg2wa.stickers.data.remote.ProxyApiException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -16,6 +18,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 class CrashReportManagerTest {
@@ -247,5 +252,39 @@ class CrashReportManagerTest {
         assertTrue(payload.stackTrace.contains("Event #27"))
         assertTrue(payload.stackTrace.contains("Event #8"))
         assertFalse(payload.stackTrace.contains("Event #7"))
+    }
+
+    @Test
+    fun isReportableError_ignoresValidationAndNetworkErrors_butReportsGenuineCrashes() {
+        // Non-reportable: < 3 stickers, invalid URL, pack not found, network/cancellation
+        assertFalse(
+            CrashReportManager.isReportableError(
+                IllegalStateException("Conversion failed: fewer than 3 valid WhatsApp-compliant stickers remained.")
+            )
+        )
+        assertFalse(
+            CrashReportManager.isReportableError(
+                ProxyApiException("INVALID_PACK_NAME", "Invalid Telegram sticker pack link or name.")
+            )
+        )
+        assertFalse(
+            CrashReportManager.isReportableError(
+                ProxyApiException("STICKER_SET_NOT_FOUND", "Pack not found")
+            )
+        )
+        assertFalse(CrashReportManager.isReportableError(CancellationException("Cancelled")))
+        assertFalse(CrashReportManager.isReportableError(UnknownHostException("offline")))
+        assertFalse(CrashReportManager.isReportableError(SocketTimeoutException("timeout")))
+        assertFalse(CrashReportManager.isReportableError(ConnectException("refused")))
+
+        // Reportable: real crashes, OOM, proxy 500, unexpected RuntimeException
+        assertTrue(CrashReportManager.isReportableError(NullPointerException("unexpected null")))
+        assertTrue(CrashReportManager.isReportableError(OutOfMemoryError("heap exhausted")))
+        assertTrue(
+            CrashReportManager.isReportableError(
+                ProxyApiException("HTTP_500", "Proxy internal server error")
+            )
+        )
+        assertTrue(CrashReportManager.isReportableError(RuntimeException("FFmpeg native crash")))
     }
 }

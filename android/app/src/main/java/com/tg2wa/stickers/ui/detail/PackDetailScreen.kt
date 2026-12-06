@@ -120,8 +120,11 @@ fun PackDetailScreen(
     }
     val currentPack = relatedPacks.getOrNull(selectedTabIndex) ?: relatedPacks.firstOrNull()
 
-    var draftName by remember(currentPack?.identifier, currentPack?.name) {
-        mutableStateOf(currentPack?.name.orEmpty())
+    val cleanCurrentName = remember(currentPack?.name) {
+        currentPack?.name?.let { PackGroupHelper.extractBaseTitle(it) }.orEmpty()
+    }
+    var draftName by remember(currentPack?.identifier, cleanCurrentName) {
+        mutableStateOf(cleanCurrentName)
     }
     var draftPublisher by remember(currentPack?.identifier, currentPack?.publisher) {
         mutableStateOf(currentPack?.publisher.orEmpty())
@@ -187,8 +190,13 @@ fun PackDetailScreen(
                         )
                         delay(450)
                         if (!currentSequentialAdding) return@launch
+                        val nextExportName = PackGroupHelper.formatExportPackName(
+                            step.nextPack.name,
+                            step.nextPartNumber,
+                            step.totalParts
+                        )
                         exportControllerRef[0]?.launchExport(
-                            step.nextPack.copy(stickers = nextSelected),
+                            step.nextPack.copy(name = nextExportName, stickers = nextSelected),
                             preferredTargetPackage = preferredTargetPackage
                         )
                     }
@@ -248,11 +256,12 @@ fun PackDetailScreen(
     val exportEnabled = StickerSelectionHelper.isExportAllowed(selectedCount)
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = currentPack?.name ?: stringResource(R.string.default_pack_title),
+                        text = cleanCurrentName.ifEmpty { stringResource(R.string.default_pack_title) },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -347,9 +356,9 @@ fun PackDetailScreen(
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            val cleanName = draftName.trim().ifEmpty { currentPack.name }
+                                            val cleanName = draftName.trim().ifEmpty { cleanCurrentName }
                                             val cleanPublisher = draftPublisher.trim().ifEmpty { currentPack.publisher }
-                                            if (cleanName != currentPack.name || cleanPublisher != currentPack.publisher) {
+                                            if (cleanName != cleanCurrentName || cleanPublisher != currentPack.publisher) {
                                                 viewModel.updateMetadataAndAwait(
                                                     currentPack.identifier,
                                                     cleanName,
@@ -370,9 +379,10 @@ fun PackDetailScreen(
                                                 )
                                                 return@launch
                                             }
-                                            val resolvedName = PackGroupHelper.applyBaseTitleToSibling(
-                                                targetPack.name,
-                                                PackGroupHelper.extractBaseTitle(cleanName)
+                                            val resolvedName = PackGroupHelper.formatExportPackName(
+                                                cleanName,
+                                                firstUnaddedIdx + 1,
+                                                relatedPacks.size
                                             )
                                             isSequentialAdding = true
                                             exportController.launchExport(
@@ -398,7 +408,7 @@ fun PackDetailScreen(
                             }
 
                             val hasUnsavedMetadataChanges =
-                                draftName.trim().ifEmpty { currentPack.name } != currentPack.name ||
+                                draftName.trim().ifEmpty { cleanCurrentName } != cleanCurrentName ||
                                     draftPublisher.trim().ifEmpty { currentPack.publisher } != currentPack.publisher
                             val hasPendingOrDraftChanges =
                                 currentPack.hasPendingChanges || hasUnsavedMetadataChanges
@@ -427,9 +437,9 @@ fun PackDetailScreen(
                                     enabled = exportEnabled,
                                     onClick = {
                                         scope.launch {
-                                            val cleanName = draftName.trim().ifEmpty { currentPack.name }
+                                            val cleanName = draftName.trim().ifEmpty { cleanCurrentName }
                                             val cleanPublisher = draftPublisher.trim().ifEmpty { currentPack.publisher }
-                                            if (cleanName != currentPack.name || cleanPublisher != currentPack.publisher) {
+                                            if (cleanName != cleanCurrentName || cleanPublisher != currentPack.publisher) {
                                                 viewModel.updateMetadataAndAwait(
                                                     currentPack.identifier,
                                                     cleanName,
@@ -438,14 +448,14 @@ fun PackDetailScreen(
                                             }
                                             isSequentialAdding =
                                                 relatedPacks.size > 1 && !currentPack.isAddedToWhatsApp
-                                            val exportName = if (relatedPacks.size > 1) {
-                                                PackGroupHelper.applyBaseTitleToSibling(
-                                                    currentPack.name,
-                                                    PackGroupHelper.extractBaseTitle(cleanName)
-                                                )
-                                            } else {
-                                                cleanName
-                                            }
+                                            val partIndex = relatedPacks
+                                                .indexOfFirst { it.identifier == currentPack.identifier }
+                                                .coerceAtLeast(0) + 1
+                                            val exportName = PackGroupHelper.formatExportPackName(
+                                                cleanName,
+                                                partIndex,
+                                                relatedPacks.size
+                                            )
                                             val exportPack = currentPack.copy(
                                                 name = exportName,
                                                 publisher = cleanPublisher,
@@ -642,7 +652,7 @@ fun PackDetailScreen(
                                 }
                             }
 
-                            val isDirty = draftName.trim() != currentPack.name ||
+                            val isDirty = draftName.trim() != cleanCurrentName ||
                                 draftPublisher.trim() != currentPack.publisher
                             if (isDirty) {
                                 Row(

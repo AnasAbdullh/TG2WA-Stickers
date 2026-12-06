@@ -5,15 +5,20 @@ import com.tg2wa.stickers.data.local.StickerPackDao
 import com.tg2wa.stickers.data.local.StickerPackSummaryRow
 import com.tg2wa.stickers.data.local.StickerPackWithStickers
 import com.tg2wa.stickers.data.remote.ProxyApiClient
+import com.tg2wa.stickers.data.remote.StreamedDownloadItem
 import com.tg2wa.stickers.data.remote.dto.TelegramPackDto
 import com.tg2wa.stickers.domain.converter.ConversionEngine
 import com.tg2wa.stickers.domain.converter.ConversionOutput
 import com.tg2wa.stickers.domain.converter.LocalMediaInput
 import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
+import com.tg2wa.stickers.domain.model.StickerFormat
 import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -57,23 +62,51 @@ class StickerPackRepository(
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
     ): ConversionOutput {
-        val downloadResult = apiClient.downloadPackFilesParallel(
-            stickers = packDto.stickers,
-            tempDir = tempDir,
-            baseUrl = baseUrl,
-            concurrency = ProxyApiClient.DEFAULT_DOWNLOAD_CONCURRENCY,
-            botToken = botToken,
-            onProgress = onDownloadProgress
-        )
+        val animatedInputCount = packDto.stickers.count {
+            StickerFormat.fromTelegramFlags(isAnimated = it.isAnimated, isVideo = it.isVideo).isAnimated
+        }
+        val staticInputCount = packDto.stickers.size - animatedInputCount
+        val promoteMinorStaticUpfront = animatedInputCount > 0 && staticInputCount in 1..2
 
-        val output = conversionEngine.convertAndPackage(
-            tgName = packDto.name,
-            tgTitle = packDto.title,
-            downloadedStickers = downloadResult.downloaded,
-            downloadedFailedCount = downloadResult.failedCount,
-            onConvertProgress = onConvertProgress,
-            onValidating = onValidating
-        )
+        val channel = Channel<StreamedDownloadItem>(Channel.UNLIMITED)
+        val output = coroutineScope {
+            val downloadJob = async {
+                try {
+                    apiClient.streamPackDownloads(
+                        stickers = packDto.stickers,
+                        tempDir = tempDir,
+                        baseUrl = baseUrl,
+                        concurrency = ProxyApiClient.DEFAULT_DOWNLOAD_CONCURRENCY,
+                        botToken = botToken,
+                        channel = channel,
+                        onProgress = onDownloadProgress
+                    )
+                } finally {
+                    channel.close()
+                }
+            }
+
+            val conversionResult = try {
+                conversionEngine.convertAndPackageStreaming(
+                    tgName = packDto.name,
+                    tgTitle = packDto.title,
+                    totalStickerCount = packDto.stickers.size,
+                    promoteMinorStaticUpfront = promoteMinorStaticUpfront,
+                    incomingChannel = channel,
+                    onConvertProgress = onConvertProgress,
+                    onValidating = onValidating
+                )
+            } catch (t: Throwable) {
+                if (downloadJob.isCompleted) {
+                    runCatching { downloadJob.await() }.exceptionOrNull()?.let { throw it }
+                }
+                downloadJob.cancel()
+                throw t
+            }
+
+            downloadJob.await()
+            conversionResult
+        }
 
         persistPackBundles(sourceKey = packDto.name, output = output)
         return output
@@ -133,6 +166,7 @@ class StickerPackRepository(
             val existing = dao.getPackWithStickers(identifier)?.pack ?: return@withContext
             val cleanPublisher = newPublisher.trim().ifEmpty { existing.publisher }.take(128)
             val rawName = newName.trim().ifEmpty { existing.name }.take(128)
+            val cleanBaseName = PackGroupHelper.extractBaseTitle(rawName).ifEmpty { rawName }.take(128)
 
             val allPacks = dao.getAllPacksWithStickers()
             val siblings = allPacks.map { it.pack }.filter {
@@ -140,13 +174,11 @@ class StickerPackRepository(
             }
 
             if (siblings.size > 1) {
-                val baseTitle = PackGroupHelper.extractBaseTitle(rawName)
                 for (sibling in siblings) {
-                    val siblingName = PackGroupHelper.applyBaseTitleToSibling(sibling.name, baseTitle)
                     val nextVersion = ((sibling.imageDataVersion.toIntOrNull() ?: 1) + 1).toString()
                     dao.updatePackMetadata(
                         identifier = sibling.identifier,
-                        name = siblingName,
+                        name = cleanBaseName,
                         publisher = cleanPublisher,
                         imageDataVersion = nextVersion
                     )
@@ -155,7 +187,7 @@ class StickerPackRepository(
                 val nextVersion = ((existing.imageDataVersion.toIntOrNull() ?: 1) + 1).toString()
                 dao.updatePackMetadata(
                     identifier = identifier,
-                    name = rawName,
+                    name = cleanBaseName,
                     publisher = cleanPublisher,
                     imageDataVersion = nextVersion
                 )

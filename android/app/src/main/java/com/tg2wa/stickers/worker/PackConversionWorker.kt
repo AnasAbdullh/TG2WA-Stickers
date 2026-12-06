@@ -21,11 +21,14 @@ import com.tg2wa.stickers.reporting.CrashReportManager
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 class PackConversionWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
+
+    private val lastProgressUpdateMs = AtomicLong(0L)
 
     override suspend fun doWork(): Result {
         val importMode = inputData.getString(KEY_IMPORT_MODE) ?: MODE_TELEGRAM
@@ -88,7 +91,8 @@ class PackConversionWorker(
                 tempDir = tempDir,
                 botToken = botToken,
                 onDownloadProgress = { done, total ->
-                    updateProgress(
+                    updateProgressThrottled(
+                        force = done >= total,
                         notificationId = notificationId,
                         stage = ConversionStage.DOWNLOADING,
                         packName = packDto.name,
@@ -99,7 +103,8 @@ class PackConversionWorker(
                     )
                 },
                 onConvertProgress = { done, total ->
-                    updateProgress(
+                    updateProgressThrottled(
+                        force = done >= total,
                         notificationId = notificationId,
                         stage = ConversionStage.CONVERTING,
                         packName = packDto.name,
@@ -142,7 +147,9 @@ class PackConversionWorker(
             throw ce
         } catch (t: Throwable) {
             CrashReportManager.recordDiagnostic("Worker failed (mode=TELEGRAM, error=${t.javaClass.simpleName})")
-            app.container.crashReportManager.reportHandledError("PackConversionWorker.TELEGRAM", t)
+            if (CrashReportManager.isReportableError(t)) {
+                app.container.crashReportManager.reportHandledError("PackConversionWorker.TELEGRAM", t)
+            }
             Result.failure(
                 workDataOf(
                     KEY_STAGE to ConversionStage.FAILED.name,
@@ -210,7 +217,8 @@ class PackConversionWorker(
                 packTitle = packTitle,
                 localInputs = inputs,
                 onConvertProgress = { done, total ->
-                    updateProgress(
+                    updateProgressThrottled(
+                        force = done >= total,
                         notificationId = notificationId,
                         stage = ConversionStage.CONVERTING,
                         packName = sourceKey,
@@ -253,7 +261,9 @@ class PackConversionWorker(
             throw ce
         } catch (t: Throwable) {
             CrashReportManager.recordDiagnostic("Worker failed (mode=LOCAL, error=${t.javaClass.simpleName})")
-            app.container.crashReportManager.reportHandledError("PackConversionWorker.LOCAL", t)
+            if (CrashReportManager.isReportableError(t)) {
+                app.container.crashReportManager.reportHandledError("PackConversionWorker.LOCAL", t)
+            }
             Result.failure(
                 workDataOf(
                     KEY_STAGE to ConversionStage.FAILED.name,
@@ -262,6 +272,37 @@ class PackConversionWorker(
             )
         } finally {
             localDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun updateProgressThrottled(
+        force: Boolean,
+        notificationId: Int,
+        stage: ConversionStage,
+        packName: String,
+        packTitle: String,
+        current: Int,
+        total: Int,
+        message: String
+    ) {
+        val now = System.currentTimeMillis()
+        val prev = lastProgressUpdateMs.get()
+        if (!force && now - prev < PROGRESS_THROTTLE_MS) {
+            return
+        }
+        if (force || lastProgressUpdateMs.compareAndSet(prev, now)) {
+            if (force) {
+                lastProgressUpdateMs.set(now)
+            }
+            updateProgress(
+                notificationId = notificationId,
+                stage = stage,
+                packName = packName,
+                packTitle = packTitle,
+                current = current,
+                total = total,
+                message = message
+            )
         }
     }
 
@@ -366,6 +407,7 @@ class PackConversionWorker(
         const val KEY_LOCAL_INPUT_DIR = "local_input_dir"
         const val MODE_TELEGRAM = "telegram"
         const val MODE_LOCAL = "local"
+        private const val PROGRESS_THROTTLE_MS = 175L
         const val KEY_STAGE = "stage"
         const val KEY_PACK_NAME = "pack_name"
         const val KEY_PACK_TITLE = "pack_title"

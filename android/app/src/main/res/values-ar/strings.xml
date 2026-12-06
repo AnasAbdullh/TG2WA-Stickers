@@ -199,4 +199,11 @@
     <string name="issue_category_whatsapp">الإضافة لواتساب</string>
     <string name="issue_category_ui">الواجهة / العرض</string>
     <string name="issue_category_suggestion">اقتراح</string>
+    <string name="settings_section_appearance">المظهر</string>
+    <string name="theme_mode_system">تلقائي</string>
+    <string name="theme_mode_dark">داكن</string>
+    <string name="theme_mode_light">فاتح</string>
+    <string name="packs_empty_subtitle">استورد حزمة من تيليجرام أو أنشئ حزمة من جهازك في تبويب الاستيراد.</string>
+    <string name="action_go_to_import">الذهاب إلى الاستيراد</string>
+    <string name="backup_no_packs_subtitle">لا توجد حزم للتصدير</string>
 </resources>

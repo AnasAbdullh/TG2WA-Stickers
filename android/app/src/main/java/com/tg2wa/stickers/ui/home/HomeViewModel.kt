@@ -21,6 +21,7 @@ import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
 import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.reporting.ReportSendException
 import com.tg2wa.stickers.reporting.UserIssueDiagnosticContext
+import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.LatestReleaseInfo
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.UriMediaCopier
@@ -101,6 +102,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _autoCrashReportingEnabled = MutableStateFlow(proxySettings.isAutoCrashReportingEnabled())
     val autoCrashReportingEnabled: StateFlow<Boolean> = _autoCrashReportingEnabled.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(proxySettings.getThemeMode())
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
     private val _isSendingIssueReport = MutableStateFlow(false)
     val isSendingIssueReport: StateFlow<Boolean> = _isSendingIssueReport.asStateFlow()
@@ -269,6 +273,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoCrashReportingEnabled(enabled: Boolean) {
         proxySettings.setAutoCrashReportingEnabled(enabled)
         _autoCrashReportingEnabled.value = enabled
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        proxySettings.setThemeMode(mode)
+        _themeMode.value = mode
+        CrashReportManager.recordDiagnostic("theme: ${mode.storageValue}")
     }
 
     fun submitIssueReport(

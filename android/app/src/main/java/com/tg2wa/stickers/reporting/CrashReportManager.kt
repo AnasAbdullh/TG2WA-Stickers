@@ -3,6 +3,8 @@ package com.tg2wa.stickers.reporting
 import android.os.Build
 import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.data.remote.ProxyApiClient
+import com.tg2wa.stickers.data.remote.ProxyApiException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +21,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
@@ -143,6 +148,7 @@ class CrashReportManager(
      */
     fun reportHandledError(contextTag: String, throwable: Throwable?, detail: String? = null) {
         if (!autoReportingEnabledProvider()) return
+        if (throwable != null && !isReportableError(throwable)) return
         val now = nowMillis()
         synchronized(handledErrorLock) {
             if (lastHandledErrorSentAtMs != Long.MIN_VALUE &&
@@ -311,6 +317,42 @@ class CrashReportManager(
         private val APP_DATA_PATH_REGEX = Regex("/data/(?:user/\\d+|data)/[^\\s)\\]\"']+")
         private val STORAGE_PATH_REGEX = Regex("/storage/emulated/\\d+/[^\\s)\\]\"']+")
         private val WINDOWS_PATH_REGEX = Regex("[A-Za-z]:\\\\[^\\s)\\]\"']+")
+
+        fun isReportableError(throwable: Throwable): Boolean {
+            val chain = generateSequence(throwable) { it.cause }.take(12).toList()
+            for (item in chain) {
+                if (item is CancellationException) return false
+                if (item is UnknownHostException ||
+                    item is SocketTimeoutException ||
+                    item is ConnectException
+                ) {
+                    return false
+                }
+                if (item is ProxyApiException) {
+                    val code = item.errorCode
+                    val isNonReportableProxyCode = code == "INVALID_PACK_NAME" ||
+                        code == "STICKER_SET_NOT_FOUND" ||
+                        code == "RATE_LIMITED" ||
+                        code == "TELEGRAM_AUTH_FAILED" ||
+                        code == "UNAUTHORIZED" ||
+                        code.startsWith("HTTP_4")
+                    if (isNonReportableProxyCode) return false
+                }
+                if (item is IllegalStateException || item is IllegalArgumentException) {
+                    val msg = item.message?.lowercase().orEmpty()
+                    val isExpectedValidation = msg.contains("at least 3 valid") ||
+                        msg.contains("fewer than 3 valid") ||
+                        msg.contains("no convertible") ||
+                        msg.contains("invalid telegram") ||
+                        msg.contains("pack not found") ||
+                        msg.contains("private") ||
+                        msg.contains("whatsapp is not installed") ||
+                        msg.contains("cancelled")
+                    if (isExpectedValidation) return false
+                }
+            }
+            return true
+        }
 
         fun recordDiagnostic(event: String) {
             val cleaned = sanitize(event).replace('\n', ' ').replace('\r', ' ').trim()

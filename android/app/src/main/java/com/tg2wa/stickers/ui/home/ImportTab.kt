@@ -2,7 +2,6 @@ package com.tg2wa.stickers.ui.home
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
@@ -55,22 +52,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import coil3.compose.AsyncImage
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.model.ConversionProgress
 import com.tg2wa.stickers.domain.model.ConversionStage
-import com.tg2wa.stickers.domain.model.PackActionMode
 import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
-import com.tg2wa.stickers.ui.theme.OceanicBackground
-import com.tg2wa.stickers.ui.theme.OceanicBorder
-import com.tg2wa.stickers.ui.theme.OceanicCyan
-import com.tg2wa.stickers.ui.theme.OceanicMint
-import com.tg2wa.stickers.ui.theme.OceanicSurface
-import com.tg2wa.stickers.ui.theme.OceanicSurfaceInset
-import com.tg2wa.stickers.ui.theme.OceanicTextMuted
-import com.tg2wa.stickers.ui.theme.OceanicTextPrimary
+import com.tg2wa.stickers.ui.theme.oceanicColors
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,12 +79,14 @@ fun ImportTab(
     onSeeAllPacksClick: () -> Unit,
     onGroupPrimaryAction: (PackGroupUiModel) -> Unit,
     onOpenGroupDetail: (PackGroupUiModel) -> Unit,
-    bottomPadding: androidx.compose.ui.unit.Dp
+    bottomPadding: Dp
 ) {
+    val oceanic = MaterialTheme.oceanicColors
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(OceanicBackground)
+            .background(oceanic.background)
     ) {
         TopAppBar(
             title = {
@@ -106,19 +100,19 @@ fun ImportTab(
             actions = {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = OceanicSurface,
-                    border = BorderStroke(1.dp, OceanicBorder),
+                    color = oceanic.surface,
+                    border = BorderStroke(1.dp, oceanic.border),
                     modifier = Modifier.padding(end = 14.dp)
                 ) {
                     Text(
                         text = buildAnnotatedString {
-                            withStyle(SpanStyle(color = OceanicCyan, fontWeight = FontWeight.Bold)) {
+                            withStyle(SpanStyle(color = oceanic.cyan, fontWeight = FontWeight.Bold)) {
                                 append("TG")
                             }
-                            withStyle(SpanStyle(color = OceanicTextMuted)) {
+                            withStyle(SpanStyle(color = oceanic.textMuted)) {
                                 append(" → ")
                             }
-                            withStyle(SpanStyle(color = OceanicMint, fontWeight = FontWeight.Bold)) {
+                            withStyle(SpanStyle(color = oceanic.mint, fontWeight = FontWeight.Bold)) {
                                 append("WA")
                             }
                         },
@@ -128,8 +122,8 @@ fun ImportTab(
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = OceanicBackground,
-                titleContentColor = OceanicTextPrimary
+                containerColor = oceanic.background,
+                titleContentColor = oceanic.textPrimary
             )
         )
 
@@ -171,7 +165,7 @@ fun ImportTab(
                             text = stringResource(R.string.recent_packs_header),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = OceanicTextPrimary
+                            color = oceanic.textPrimary
                         )
                         TextButton(
                             onClick = onSeeAllPacksClick,
@@ -179,7 +173,7 @@ fun ImportTab(
                         ) {
                             Text(
                                 text = stringResource(R.string.action_see_all),
-                                color = OceanicCyan,
+                                color = oceanic.cyan,
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -206,12 +200,12 @@ fun ImportTab(
                                 text = stringResource(R.string.empty_state_title),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = OceanicTextPrimary
+                                color = oceanic.textPrimary
                             )
                             Text(
                                 text = stringResource(R.string.empty_state_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = OceanicTextMuted
+                                color = oceanic.textMuted
                             )
                         }
                     }
@@ -230,6 +224,8 @@ private fun TelegramLinkCard(
     onImportClick: () -> Unit,
     onCancelConversion: () -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
+
     OceanicCard {
         Column(
             modifier = Modifier
@@ -241,7 +237,7 @@ private fun TelegramLinkCard(
                 text = stringResource(R.string.telegram_link_card_title),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = OceanicTextPrimary
+                color = oceanic.textPrimary
             )
 
             OutlinedTextField(
@@ -258,12 +254,12 @@ private fun TelegramLinkCard(
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = OceanicSurfaceInset,
-                    unfocusedContainerColor = OceanicSurfaceInset,
-                    focusedBorderColor = OceanicCyan,
-                    unfocusedBorderColor = OceanicBorder,
-                    focusedLabelColor = OceanicCyan,
-                    unfocusedLabelColor = OceanicTextMuted
+                    focusedContainerColor = oceanic.surfaceInset,
+                    unfocusedContainerColor = oceanic.surfaceInset,
+                    focusedBorderColor = oceanic.cyan,
+                    unfocusedBorderColor = oceanic.border,
+                    focusedLabelColor = oceanic.cyan,
+                    unfocusedLabelColor = oceanic.textMuted
                 ),
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -272,7 +268,7 @@ private fun TelegramLinkCard(
                                 Icon(
                                     imageVector = Icons.Default.Clear,
                                     contentDescription = stringResource(R.string.action_clear),
-                                    tint = OceanicTextMuted,
+                                    tint = oceanic.textMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -281,7 +277,7 @@ private fun TelegramLinkCard(
                             Icon(
                                 imageVector = Icons.Default.ContentPaste,
                                 contentDescription = stringResource(R.string.action_paste),
-                                tint = OceanicCyan,
+                                tint = oceanic.cyan,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
@@ -292,12 +288,12 @@ private fun TelegramLinkCard(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            val gradientBrush = Brush.horizontalGradient(listOf(OceanicCyan, OceanicMint))
+            val gradientBrush = Brush.horizontalGradient(listOf(oceanic.cyan, oceanic.mint))
             Button(
                 onClick = onImportClick,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color.Transparent,
-                    contentColor = Color(0xFF042230)
+                    contentColor = oceanic.onAccent
                 ),
                 contentPadding = PaddingValues(0.dp),
                 shape = RoundedCornerShape(50),
@@ -323,8 +319,8 @@ private fun TelegramLinkCard(
             if (conversionProgress.isRunning) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = OceanicSurfaceInset,
-                    border = BorderStroke(1.dp, OceanicBorder),
+                    color = oceanic.surfaceInset,
+                    border = BorderStroke(1.dp, oceanic.border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -341,7 +337,7 @@ private fun TelegramLinkCard(
                                     stringResource(R.string.progress_preparing)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = OceanicTextPrimary,
+                                color = oceanic.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -353,7 +349,7 @@ private fun TelegramLinkCard(
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = stringResource(R.string.action_cancel),
-                                    tint = OceanicTextMuted,
+                                    tint = oceanic.textMuted,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -366,8 +362,8 @@ private fun TelegramLinkCard(
                                 .coerceIn(0f, 1f)
                             LinearProgressIndicator(
                                 progress = { ratio },
-                                color = OceanicCyan,
-                                trackColor = OceanicBorder,
+                                color = oceanic.cyan,
+                                trackColor = oceanic.border,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
@@ -375,8 +371,8 @@ private fun TelegramLinkCard(
                             )
                         } else {
                             LinearProgressIndicator(
-                                color = OceanicCyan,
-                                trackColor = OceanicBorder,
+                                color = oceanic.cyan,
+                                trackColor = oceanic.border,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
@@ -392,6 +388,8 @@ private fun TelegramLinkCard(
 
 @Composable
 private fun CreateFromDeviceCard(onClick: () -> Unit) {
+    val oceanic = MaterialTheme.oceanicColors
+
     OceanicCard(onClick = onClick) {
         Row(
             modifier = Modifier
@@ -402,15 +400,15 @@ private fun CreateFromDeviceCard(onClick: () -> Unit) {
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = OceanicSurfaceInset,
-                border = BorderStroke(1.dp, OceanicBorder),
+                color = oceanic.surfaceInset,
+                border = BorderStroke(1.dp, oceanic.border),
                 modifier = Modifier.size(44.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.PhotoLibrary,
                         contentDescription = null,
-                        tint = OceanicCyan,
+                        tint = oceanic.cyan,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -424,7 +422,7 @@ private fun CreateFromDeviceCard(onClick: () -> Unit) {
                     text = stringResource(R.string.create_from_device_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = OceanicTextPrimary,
+                    color = oceanic.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -438,7 +436,7 @@ private fun CreateFromDeviceCard(onClick: () -> Unit) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = OceanicTextMuted,
+                tint = oceanic.textMuted,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -447,15 +445,16 @@ private fun CreateFromDeviceCard(onClick: () -> Unit) {
 
 @Composable
 private fun MediaTagPill(label: String) {
+    val oceanic = MaterialTheme.oceanicColors
     Surface(
         shape = RoundedCornerShape(50),
-        color = OceanicSurfaceInset,
-        border = BorderStroke(1.dp, OceanicBorder)
+        color = oceanic.surfaceInset,
+        border = BorderStroke(1.dp, oceanic.border)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = OceanicTextMuted,
+            color = oceanic.textMuted,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
@@ -467,6 +466,8 @@ private fun RecentPackRow(
     onRowClick: () -> Unit,
     onActionClick: () -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
+
     OceanicCard(onClick = onRowClick) {
         Row(
             modifier = Modifier
@@ -479,7 +480,7 @@ private fun RecentPackRow(
                 modifier = Modifier
                     .size(46.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(OceanicSurfaceInset),
+                    .background(oceanic.surfaceInset),
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
@@ -498,7 +499,7 @@ private fun RecentPackRow(
                     text = group.baseTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = OceanicTextPrimary,
+                    color = oceanic.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -517,7 +518,7 @@ private fun RecentPackRow(
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (group.allAdded) OceanicMint else OceanicTextMuted,
+                    color = if (group.allAdded) oceanic.mint else oceanic.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

@@ -46,7 +46,7 @@ class PackSplitterTest {
         assertEquals(2, result.chunks.size)
         assertEquals(listOf(28, 3), result.chunks.map { it.items.size })
         assertEquals(listOf("Pack31_p1", "Pack31_p2"), result.chunks.map { it.identifier })
-        assertEquals(listOf("Pack 31 (1/2)", "Pack 31 (2/2)"), result.chunks.map { it.name })
+        assertEquals(listOf("Pack 31", "Pack 31"), result.chunks.map { it.name })
         // Preserves original sticker order across split boundary
         assertEquals("s28", result.chunks[0].items.last().payload)
         assertEquals("s29", result.chunks[1].items.first().payload)

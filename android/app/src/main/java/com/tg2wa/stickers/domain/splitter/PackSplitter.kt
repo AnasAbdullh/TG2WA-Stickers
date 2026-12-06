@@ -124,28 +124,17 @@ object PackSplitter {
             isAnimated -> "_anim"
             else -> "_static"
         }
-        val typeTitleLabel = when {
-            !includeTypeSuffix -> ""
-            isAnimated -> "Animated"
-            else -> "Static"
-        }
 
+        val cleanTitle = baseTitle.take(MAX_IDENTIFIER_LENGTH)
         return chunks.mapIndexed { index, chunkItems ->
             val partSuffix = if (chunks.size == 1) "" else "_p${index + 1}"
             val fullSuffix = "$typeIdSuffix$partSuffix"
             val maxBaseLen = (MAX_IDENTIFIER_LENGTH - fullSuffix.length).coerceAtLeast(1)
             val id = baseId.take(maxBaseLen) + fullSuffix
 
-            val title = when {
-                chunks.size == 1 && !includeTypeSuffix -> baseTitle
-                chunks.size == 1 && includeTypeSuffix -> "$baseTitle ($typeTitleLabel)"
-                !includeTypeSuffix -> "$baseTitle (${index + 1}/${chunks.size})"
-                else -> "$baseTitle ($typeTitleLabel ${index + 1}/${chunks.size})"
-            }
-
             SplitPackChunk(
                 identifier = id,
-                name = title,
+                name = cleanTitle,
                 animatedStickerPack = isAnimated,
                 items = chunkItems
             )

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -26,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,11 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -61,15 +62,7 @@ import coil3.compose.AsyncImage
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.model.PackActionMode
 import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
-import com.tg2wa.stickers.ui.theme.OceanicBackground
-import com.tg2wa.stickers.ui.theme.OceanicBorder
-import com.tg2wa.stickers.ui.theme.OceanicCyan
-import com.tg2wa.stickers.ui.theme.OceanicError
-import com.tg2wa.stickers.ui.theme.OceanicMint
-import com.tg2wa.stickers.ui.theme.OceanicSurface
-import com.tg2wa.stickers.ui.theme.OceanicSurfaceInset
-import com.tg2wa.stickers.ui.theme.OceanicTextMuted
-import com.tg2wa.stickers.ui.theme.OceanicTextPrimary
+import com.tg2wa.stickers.ui.theme.oceanicColors
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,12 +79,15 @@ fun PacksTab(
     onOpenGroupDetail: (PackGroupUiModel) -> Unit,
     onExportGroupToWhatsApp: (PackGroupUiModel) -> Unit,
     onDeleteGroup: (PackGroupUiModel) -> Unit,
+    onGoToImportClick: () -> Unit,
     bottomPadding: Dp
 ) {
+    val oceanic = MaterialTheme.oceanicColors
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(OceanicBackground)
+            .background(oceanic.background)
     ) {
         TopAppBar(
             title = {
@@ -105,22 +101,22 @@ fun PacksTab(
             actions = {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = OceanicSurface,
-                    border = BorderStroke(1.dp, OceanicBorder),
+                    color = oceanic.surface,
+                    border = BorderStroke(1.dp, oceanic.border),
                     modifier = Modifier.padding(end = 14.dp)
                 ) {
                     Text(
                         text = totalPacksCount.toString(),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = OceanicCyan,
+                        color = oceanic.cyan,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = OceanicBackground,
-                titleContentColor = OceanicTextPrimary
+                containerColor = oceanic.background,
+                titleContentColor = oceanic.textPrimary
             )
         )
 
@@ -138,14 +134,14 @@ fun PacksTab(
                         text = stringResource(R.string.search_packs_short_placeholder),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = OceanicTextMuted
+                        color = oceanic.textMuted
                     )
                 },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = stringResource(R.string.search_packs_content_desc),
-                        tint = OceanicTextMuted,
+                        tint = oceanic.textMuted,
                         modifier = Modifier.size(18.dp)
                     )
                 },
@@ -155,7 +151,7 @@ fun PacksTab(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = stringResource(R.string.action_clear),
-                                tint = OceanicTextMuted,
+                                tint = oceanic.textMuted,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -164,10 +160,10 @@ fun PacksTab(
                 singleLine = true,
                 shape = RoundedCornerShape(50),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = OceanicSurface,
-                    unfocusedContainerColor = OceanicSurface,
-                    focusedBorderColor = OceanicCyan,
-                    unfocusedBorderColor = OceanicBorder
+                    focusedContainerColor = oceanic.surface,
+                    unfocusedContainerColor = oceanic.surface,
+                    focusedBorderColor = oceanic.cyan,
+                    unfocusedBorderColor = oceanic.border
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.fillMaxWidth()
@@ -199,14 +195,14 @@ fun PacksTab(
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            borderColor = OceanicBorder,
-                            selectedBorderColor = OceanicCyan
+                            borderColor = oceanic.border,
+                            selectedBorderColor = oceanic.cyan
                         ),
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = OceanicSurface,
-                            labelColor = OceanicTextMuted,
-                            selectedContainerColor = OceanicCyan,
-                            selectedLabelColor = Color(0xFF042230)
+                            containerColor = oceanic.surface,
+                            labelColor = oceanic.textMuted,
+                            selectedContainerColor = oceanic.cyan,
+                            selectedLabelColor = oceanic.onAccent
                         )
                     )
                 }
@@ -245,17 +241,37 @@ fun PacksTab(
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = OceanicTextPrimary
+                                color = oceanic.textPrimary
                             )
                             Text(
                                 text = if (totalPacksCount == 0) {
-                                    stringResource(R.string.empty_state_subtitle)
+                                    stringResource(R.string.packs_empty_subtitle)
                                 } else {
                                     stringResource(R.string.search_empty_subtitle)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = OceanicTextMuted
+                                color = oceanic.textMuted,
+                                textAlign = TextAlign.Center
                             )
+                            if (totalPacksCount == 0) {
+                                Spacer(Modifier.height(4.dp))
+                                Button(
+                                    onClick = onGoToImportClick,
+                                    shape = RoundedCornerShape(50),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = oceanic.cyan,
+                                        contentColor = oceanic.onAccent
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                                    modifier = Modifier.height(36.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_go_to_import),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -284,6 +300,7 @@ private fun PackGridCard(
     onMenuExport: () -> Unit,
     onMenuDelete: () -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
     var menuExpanded by remember { mutableStateOf(false) }
 
     OceanicCard(onClick = onCardClick) {
@@ -293,7 +310,6 @@ private fun PackGridCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 2x2 sticker collage preview inside neat dark inset frame
             val previewStickers = remember(group.groupKey, group.parts) {
                 group.parts
                     .flatMap { it.stickers }
@@ -305,7 +321,7 @@ private fun PackGridCard(
                     .fillMaxWidth()
                     .height(112.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(OceanicSurfaceInset)
+                    .background(oceanic.surfaceInset)
                     .padding(6.dp)
             ) {
                 if (previewStickers.isEmpty()) {
@@ -358,7 +374,7 @@ private fun PackGridCard(
                     text = group.baseTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = OceanicTextPrimary,
+                    color = oceanic.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -392,10 +408,10 @@ private fun PackGridCard(
                     )
                 }
                 val metaColor = when {
-                    group.allAdded && !group.hasPendingChanges -> OceanicMint
-                    group.allAdded && group.hasPendingChanges -> OceanicCyan
-                    group.isMultiPart && group.addedCount > 0 -> OceanicCyan
-                    else -> OceanicTextMuted
+                    group.allAdded && !group.hasPendingChanges -> oceanic.mint
+                    group.allAdded && group.hasPendingChanges -> oceanic.cyan
+                    group.isMultiPart && group.addedCount > 0 -> oceanic.cyan
+                    else -> oceanic.textMuted
                 }
                 Text(
                     text = metaText,
@@ -428,14 +444,14 @@ private fun PackGridCard(
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = stringResource(R.string.pack_more_options),
-                            tint = OceanicTextMuted,
+                            tint = oceanic.textMuted,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        containerColor = OceanicSurface
+                        containerColor = oceanic.surface
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_open_short)) },
@@ -465,7 +481,7 @@ private fun PackGridCard(
                             text = {
                                 Text(
                                     text = stringResource(R.string.action_delete),
-                                    color = OceanicError
+                                    color = oceanic.error
                                 )
                             },
                             onClick = {

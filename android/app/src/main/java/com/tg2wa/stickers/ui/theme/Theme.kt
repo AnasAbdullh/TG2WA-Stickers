@@ -1,62 +1,165 @@
 package com.tg2wa.stickers.ui.theme
 
+import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
-val OceanicBackground = Color(0xFF0A121C)
-val OceanicSurface = Color(0xFF132030)
-val OceanicSurfaceHigh = Color(0xFF19293D)
-val OceanicSurfaceInset = Color(0xFF0D1724)
-val OceanicBorder = Color(0xFF1E2F42)
-val OceanicCyan = Color(0xFF38BDF8)
-val OceanicMint = Color(0xFF4ADE80)
-val OceanicTextPrimary = Color(0xFFF1F5F9)
-val OceanicTextMuted = Color(0xFF8CA0B5)
-val OceanicError = Color(0xFFF87171)
+enum class ThemeMode(val storageValue: String) {
+    SYSTEM("system"),
+    DARK("dark"),
+    LIGHT("light");
 
-private val OceanicDarkColors = darkColorScheme(
-    primary = OceanicCyan,
+    companion object {
+        fun fromStorage(value: String?): ThemeMode =
+            entries.firstOrNull { it.storageValue.equals(value, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
+@Immutable
+data class OceanicColors(
+    val background: Color,
+    val surface: Color,
+    val surfaceHigh: Color,
+    val surfaceInset: Color,
+    val border: Color,
+    val cyan: Color,
+    val mint: Color,
+    val textPrimary: Color,
+    val textMuted: Color,
+    val error: Color,
+    val onAccent: Color,
+    val isDark: Boolean
+)
+
+val OceanicDarkPalette = OceanicColors(
+    background = Color(0xFF0A121C),
+    surface = Color(0xFF132030),
+    surfaceHigh = Color(0xFF19293D),
+    surfaceInset = Color(0xFF0D1724),
+    border = Color(0xFF1E2F42),
+    cyan = Color(0xFF38BDF8),
+    mint = Color(0xFF4ADE80),
+    textPrimary = Color(0xFFF1F5F9),
+    textMuted = Color(0xFF8CA0B5),
+    error = Color(0xFFF87171),
+    onAccent = Color(0xFF042230),
+    isDark = true
+)
+
+val OceanicLightPalette = OceanicColors(
+    background = Color(0xFFF4F7FA),
+    surface = Color(0xFFFFFFFF),
+    surfaceHigh = Color(0xFFF8FAFC),
+    surfaceInset = Color(0xFFEAF0F6),
+    border = Color(0xFFE2E8F0),
+    cyan = Color(0xFF0284C7),
+    mint = Color(0xFF16A34A),
+    textPrimary = Color(0xFF0F172A),
+    textMuted = Color(0xFF64748B),
+    error = Color(0xFFDC2626),
+    onAccent = Color.White,
+    isDark = false
+)
+
+val LocalOceanicColors = staticCompositionLocalOf { OceanicDarkPalette }
+
+val MaterialTheme.oceanicColors: OceanicColors
+    @Composable
+    get() = LocalOceanicColors.current
+
+private val OceanicDarkColorScheme = darkColorScheme(
+    primary = OceanicDarkPalette.cyan,
     onPrimary = Color(0xFF052032),
     primaryContainer = Color(0xFF12344D),
     onPrimaryContainer = Color(0xFFBAE6FD),
-    secondary = OceanicMint,
+    secondary = OceanicDarkPalette.mint,
     onSecondary = Color(0xFF052E16),
     secondaryContainer = Color(0xFF113825),
     onSecondaryContainer = Color(0xFFBBF7D0),
-    tertiary = OceanicCyan,
+    tertiary = OceanicDarkPalette.cyan,
     onTertiary = Color(0xFF052032),
-    background = OceanicBackground,
-    onBackground = OceanicTextPrimary,
-    surface = OceanicBackground,
-    onSurface = OceanicTextPrimary,
-    surfaceVariant = OceanicSurface,
-    onSurfaceVariant = OceanicTextMuted,
-    surfaceContainerLowest = OceanicBackground,
-    surfaceContainerLow = OceanicSurfaceInset,
-    surfaceContainer = OceanicSurface,
-    surfaceContainerHigh = OceanicSurfaceHigh,
+    background = OceanicDarkPalette.background,
+    onBackground = OceanicDarkPalette.textPrimary,
+    surface = OceanicDarkPalette.background,
+    onSurface = OceanicDarkPalette.textPrimary,
+    surfaceVariant = OceanicDarkPalette.surface,
+    onSurfaceVariant = OceanicDarkPalette.textMuted,
+    surfaceContainerLowest = OceanicDarkPalette.background,
+    surfaceContainerLow = OceanicDarkPalette.surfaceInset,
+    surfaceContainer = OceanicDarkPalette.surface,
+    surfaceContainerHigh = OceanicDarkPalette.surfaceHigh,
     surfaceContainerHighest = Color(0xFF21354D),
-    outline = OceanicBorder,
-    outlineVariant = OceanicBorder,
-    error = OceanicError,
+    outline = OceanicDarkPalette.border,
+    outlineVariant = OceanicDarkPalette.border,
+    error = OceanicDarkPalette.error,
     onError = Color(0xFF450A0A)
+)
+
+private val OceanicLightColorScheme = lightColorScheme(
+    primary = OceanicLightPalette.cyan,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE0F2FE),
+    onPrimaryContainer = Color(0xFF0C4A6E),
+    secondary = OceanicLightPalette.mint,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDCFCE7),
+    onSecondaryContainer = Color(0xFF14532D),
+    tertiary = OceanicLightPalette.cyan,
+    onTertiary = Color.White,
+    background = OceanicLightPalette.background,
+    onBackground = OceanicLightPalette.textPrimary,
+    surface = OceanicLightPalette.background,
+    onSurface = OceanicLightPalette.textPrimary,
+    surfaceVariant = OceanicLightPalette.surface,
+    onSurfaceVariant = OceanicLightPalette.textMuted,
+    surfaceContainerLowest = OceanicLightPalette.surface,
+    surfaceContainerLow = OceanicLightPalette.surfaceInset,
+    surfaceContainer = OceanicLightPalette.surface,
+    surfaceContainerHigh = OceanicLightPalette.surfaceHigh,
+    surfaceContainerHighest = Color(0xFFE2E8F0),
+    outline = OceanicLightPalette.border,
+    outlineVariant = OceanicLightPalette.border,
+    error = OceanicLightPalette.error,
+    onError = Color.White
 )
 
 @Composable
 fun TG2WATheme(
-    darkTheme: Boolean = true,
-    dynamicColor: Boolean = false,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
-    @Suppress("UNUSED_PARAMETER")
-    val ignoredDark = darkTheme
-    @Suppress("UNUSED_PARAMETER")
-    val ignoredDynamic = dynamicColor
+    val isDark = when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+    }
+    val palette = if (isDark) OceanicDarkPalette else OceanicLightPalette
+    val colorScheme = if (isDark) OceanicDarkColorScheme else OceanicLightColorScheme
 
-    MaterialTheme(
-        colorScheme = OceanicDarkColors,
-        content = content
-    )
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val insetsController = WindowCompat.getInsetsController(window, view)
+            insetsController.isAppearanceLightStatusBars = !isDark
+            insetsController.isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
+    CompositionLocalProvider(LocalOceanicColors provides palette) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            content = content
+        )
+    }
 }

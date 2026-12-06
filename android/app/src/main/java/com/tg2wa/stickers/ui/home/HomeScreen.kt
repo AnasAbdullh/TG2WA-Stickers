@@ -57,19 +57,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.model.PackActionMode
+import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
 import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
 import com.tg2wa.stickers.ui.common.UpdateAvailableDialog
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
 import com.tg2wa.stickers.ui.progress.ConversionProgressSheet
-import com.tg2wa.stickers.ui.theme.OceanicBackground
-import com.tg2wa.stickers.ui.theme.OceanicBorder
-import com.tg2wa.stickers.ui.theme.OceanicCyan
-import com.tg2wa.stickers.ui.theme.OceanicMint
-import com.tg2wa.stickers.ui.theme.OceanicSurface
-import com.tg2wa.stickers.ui.theme.OceanicSurfaceHigh
-import com.tg2wa.stickers.ui.theme.OceanicTextMuted
-import com.tg2wa.stickers.ui.theme.OceanicTextPrimary
+import com.tg2wa.stickers.ui.theme.oceanicColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,13 +74,14 @@ fun OceanicCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
     val shape = RoundedCornerShape(18.dp)
-    val border = BorderStroke(1.dp, OceanicBorder)
+    val border = BorderStroke(1.dp, oceanic.border)
     if (onClick != null) {
         Surface(
             onClick = onClick,
             shape = shape,
-            color = OceanicSurface,
+            color = oceanic.surface,
             border = border,
             modifier = modifier.fillMaxWidth()
         ) {
@@ -95,7 +90,7 @@ fun OceanicCard(
     } else {
         Surface(
             shape = shape,
-            color = OceanicSurface,
+            color = oceanic.surface,
             border = border,
             modifier = modifier.fillMaxWidth()
         ) {
@@ -113,6 +108,7 @@ fun PackActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val oceanic = MaterialTheme.oceanicColors
     val label = when (actionMode) {
         PackActionMode.ADD -> if (isMultiPartPartial) {
             stringResource(R.string.action_add_part_short, nextPartNumber, totalParts)
@@ -129,8 +125,8 @@ fun PackActionPill(
                 onClick = onClick,
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = OceanicMint,
-                    contentColor = Color(0xFF042612)
+                    containerColor = oceanic.mint,
+                    contentColor = if (oceanic.isDark) Color(0xFF042612) else Color.White
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 modifier = modifier.height(32.dp)
@@ -149,8 +145,8 @@ fun PackActionPill(
                 onClick = onClick,
                 shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = OceanicCyan,
-                    contentColor = Color(0xFF042230)
+                    containerColor = oceanic.cyan,
+                    contentColor = oceanic.onAccent
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 modifier = modifier.height(32.dp)
@@ -168,10 +164,10 @@ fun PackActionPill(
             OutlinedButton(
                 onClick = onClick,
                 shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, OceanicCyan),
+                border = BorderStroke(1.dp, oceanic.cyan),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = OceanicCyan.copy(alpha = 0.14f),
-                    contentColor = OceanicCyan
+                    containerColor = oceanic.cyan.copy(alpha = 0.14f),
+                    contentColor = oceanic.cyan
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 modifier = modifier.height(32.dp)
@@ -197,9 +193,11 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val oceanic = MaterialTheme.oceanicColors
 
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val autoCrashReportingEnabled by viewModel.autoCrashReportingEnabled.collectAsStateWithLifecycle()
@@ -309,7 +307,8 @@ fun HomeScreen(
                     if (!StickerSelectionHelper.isExportAllowed(selected.size)) {
                         viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
                     } else {
-                        exportController.launchExport(pack.copy(stickers = selected))
+                        val exportName = PackGroupHelper.formatExportPackName(pack.name, 1, 1)
+                        exportController.launchExport(pack.copy(name = exportName, stickers = selected))
                     }
                 }
             }
@@ -323,7 +322,8 @@ fun HomeScreen(
                     if (!StickerSelectionHelper.isExportAllowed(selected.size)) {
                         viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
                     } else {
-                        exportController.launchExport(targetPart.copy(stickers = selected))
+                        val exportName = PackGroupHelper.formatExportPackName(targetPart.name, 1, 1)
+                        exportController.launchExport(targetPart.copy(name = exportName, stickers = selected))
                     }
                 }
             }
@@ -340,27 +340,34 @@ fun HomeScreen(
         if (!StickerSelectionHelper.isExportAllowed(selected.size)) {
             viewModel.showFeedback(context.getString(R.string.min_stickers_selection_hint))
         } else {
-            exportController.launchExport(targetPart.copy(stickers = selected))
+            val partIndex = group.parts.indexOfFirst { it.identifier == targetPart.identifier }
+                .coerceAtLeast(0) + 1
+            val exportName = PackGroupHelper.formatExportPackName(
+                group.baseTitle,
+                partIndex,
+                group.parts.size
+            )
+            exportController.launchExport(targetPart.copy(name = exportName, stickers = selected))
         }
     }
 
     Scaffold(
-        containerColor = OceanicBackground,
+        containerColor = oceanic.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             androidx.compose.foundation.layout.Column {
-                HorizontalDivider(color = OceanicBorder, thickness = 1.dp)
+                HorizontalDivider(color = oceanic.border, thickness = 1.dp)
                 NavigationBar(
-                    containerColor = OceanicSurface,
-                    contentColor = OceanicTextPrimary,
+                    containerColor = oceanic.surface,
+                    contentColor = oceanic.textPrimary,
                     tonalElevation = 0.dp
                 ) {
                     val itemColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = OceanicCyan,
-                        selectedTextColor = OceanicCyan,
-                        indicatorColor = OceanicCyan.copy(alpha = 0.16f),
-                        unselectedIconColor = OceanicTextMuted,
-                        unselectedTextColor = OceanicTextMuted
+                        selectedIconColor = oceanic.cyan,
+                        selectedTextColor = oceanic.cyan,
+                        indicatorColor = oceanic.cyan.copy(alpha = 0.16f),
+                        unselectedIconColor = oceanic.textMuted,
+                        unselectedTextColor = oceanic.textMuted
                     )
                     NavigationBarItem(
                         selected = selectedTab == MainTab.IMPORT,
@@ -472,6 +479,7 @@ fun HomeScreen(
                         onOpenGroupDetail = { group -> onOpenPackDetail(group.targetDetailPackId) },
                         onExportGroupToWhatsApp = ::handleExplicitExport,
                         onDeleteGroup = { group -> groupPendingDelete = group },
+                        onGoToImportClick = { viewModel.selectTab(MainTab.IMPORT) },
                         bottomPadding = innerPadding.calculateBottomPadding()
                     )
                 }
@@ -479,6 +487,7 @@ fun HomeScreen(
                 MainTab.SETTINGS -> {
                     SettingsTab(
                         inlineUpdateState = inlineUpdateState,
+                        themeMode = themeMode,
                         autoCrashReportingEnabled = autoCrashReportingEnabled,
                         hasPacksToExport = packs.isNotEmpty(),
                         isBackupBusy = isBackupBusy,
@@ -486,6 +495,7 @@ fun HomeScreen(
                         onOpenAvailableUpdate = { release ->
                             viewModel.openAvailableUpdateDialog(release)
                         },
+                        onThemeModeChange = { mode -> viewModel.setThemeMode(mode) },
                         onExportBackupClick = {
                             val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                             exportBackupLauncher.launch("TG2WA-Backup-$dateStamp.zip")
@@ -522,7 +532,7 @@ fun HomeScreen(
     groupPendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { groupPendingDelete = null },
-            containerColor = OceanicSurfaceHigh,
+            containerColor = oceanic.surfaceHigh,
             title = {
                 Text(
                     if (target.isMultiPart) {

@@ -126,11 +126,13 @@ test("createTelegramBot handles /start, /help, and lang:toggle in EN and AR", as
   assert.ok(calls[3].body.text.includes("طريقة الاستخدام"));
 });
 
-test("createTelegramBot converts 35-sticker pack into 2 .wastickers files and enforces 3/10min rate limit", async () => {
+test("createTelegramBot bundles 35-sticker pack via sendMediaGroup, sends single summary with button, and enforces 3/10min rate limit", async () => {
   const samplePng = await makeSamplePngBuffer(64, 64);
+  const sentMediaGroups = [];
   const sentDocs = [];
   const editedTexts = [];
   const sentMessages = [];
+  const deletedMessageIds = [];
   let fakeNow = 1_700_000_000_000;
 
   const stickers = Array.from({ length: 35 }, (_, idx) =>
@@ -151,11 +153,18 @@ test("createTelegramBot converts 35-sticker pack into 2 .wastickers files and en
     const s = String(url);
     if (s.includes("/sendMessage")) {
       const body = JSON.parse(init.body);
-      sentMessages.push(body.text);
+      sentMessages.push(body);
       return new Response(
         JSON.stringify({ ok: true, result: { message_id: 500 } }),
         { status: 200 }
       );
+    }
+    if (s.includes("/deleteMessage")) {
+      const body = JSON.parse(init.body);
+      deletedMessageIds.push(body.message_id);
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+      });
     }
     if (s.includes("/editMessageText")) {
       const body = JSON.parse(init.body);
@@ -189,6 +198,22 @@ test("createTelegramBot converts 35-sticker pack into 2 .wastickers files and en
     if (s.includes("/file/bot")) {
       return new Response(samplePng, { status: 200 });
     }
+    if (s.includes("/sendMediaGroup")) {
+      const media = JSON.parse(init.body.get("media"));
+      const files = [];
+      for (let i = 0; i < media.length; i += 1) {
+        const f = init.body.get(`file${i}`);
+        files.push({
+          filename: f.name,
+          caption: media[i].caption ?? null,
+          buf: Buffer.from(await f.arrayBuffer()),
+        });
+      }
+      sentMediaGroups.push({ media, files });
+      return new Response(JSON.stringify({ ok: true, result: [{ message_id: 601 }] }), {
+        status: 200,
+      });
+    }
     if (s.includes("/sendDocument")) {
       const doc = init.body.get("document");
       const caption = init.body.get("caption");
@@ -215,20 +240,38 @@ test("createTelegramBot converts 35-sticker pack into 2 .wastickers files and en
     },
   });
 
-  assert.equal(sentDocs.length, 2);
-  assert.equal(sentDocs[0].filename, "BigPack_part1.wastickers");
-  assert.equal(sentDocs[1].filename, "BigPack_part2.wastickers");
-  assert.ok(sentDocs[0].caption.includes("Sticker Maker Studio"));
-  assert.ok(sentDocs[0].caption.includes("TG2WA-Stickers/releases"));
-  assert.ok(sentDocs[0].caption.includes("static thumbnails"));
+  // 2 parts -> bundled in a single sendMediaGroup call with NO repeated captions on files
+  assert.equal(sentDocs.length, 0);
+  assert.equal(sentMediaGroups.length, 1);
+  assert.equal(sentMediaGroups[0].files.length, 2);
+  assert.equal(sentMediaGroups[0].files[0].filename, "BigPack_part1.wastickers");
+  assert.equal(sentMediaGroups[0].files[1].filename, "BigPack_part2.wastickers");
+  assert.equal(sentMediaGroups[0].files[0].caption, null);
+  assert.equal(sentMediaGroups[0].files[1].caption, null);
 
-  const zip1 = await JSZip.loadAsync(sentDocs[0].buf);
-  const zip2 = await JSZip.loadAsync(sentDocs[1].buf);
+  const zip1 = await JSZip.loadAsync(sentMediaGroups[0].files[0].buf);
+  const zip2 = await JSZip.loadAsync(sentMediaGroups[0].files[1].buf);
   assert.ok(zip1.file("30.webp"));
   assert.equal(zip1.file("31.webp"), null);
   assert.ok(zip2.file("05.webp"));
   assert.equal(zip2.file("06.webp"), null);
-  assert.ok(editedTexts.some((t) => t.includes("Sent 2")));
+
+  // One concise summary message with iOS instruction, v1 animated note, and Android inline URL button
+  assert.equal(deletedMessageIds.length, 1);
+  const summaryMsg = sentMessages[sentMessages.length - 1];
+  assert.ok(summaryMsg.text.includes("Big Pack"));
+  assert.ok(summaryMsg.text.includes("35 stickers"));
+  assert.ok(summaryMsg.text.includes("2 parts"));
+  assert.ok(summaryMsg.text.includes("Sticker Maker Studio"));
+  assert.ok(summaryMsg.text.includes("v1 note"));
+  assert.equal(
+    summaryMsg.reply_markup.inline_keyboard[0][0].text,
+    "🤖 Android App (Full Animated Support)"
+  );
+  assert.equal(
+    summaryMsg.reply_markup.inline_keyboard[0][0].url,
+    "https://github.com/AnasAbdullh/TG2WA-Stickers/releases"
+  );
 
   // 2nd & 3rd packs succeed; 4th is rate-limited
   await bot.handleUpdate({
@@ -252,7 +295,79 @@ test("createTelegramBot converts 35-sticker pack into 2 .wastickers files and en
       text: "t.me/addstickers/BigPack",
     },
   });
-  assert.ok(sentMessages[sentMessages.length - 1].includes("Rate limit reached"));
+  assert.ok(sentMessages[sentMessages.length - 1].text.includes("Rate limit reached"));
+});
+
+test("createTelegramBot omits v1 animated note for purely static packs", async () => {
+  const samplePng = await makeSamplePngBuffer(64, 64);
+  const sentMessages = [];
+  const sentDocs = [];
+
+  const stickers = Array.from({ length: 5 }, (_, idx) => ({
+    file_id: `STAT_${idx}`,
+    is_animated: false,
+    is_video: false,
+  }));
+
+  const mockFetch = async (url, init) => {
+    const s = String(url);
+    if (s.includes("/sendMessage")) {
+      const body = JSON.parse(init.body);
+      sentMessages.push(body);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 800 } }), {
+        status: 200,
+      });
+    }
+    if (s.includes("/editMessageText") || s.includes("/deleteMessage")) {
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }
+    if (s.includes("/getStickerSet")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: { name: "PureStatic", title: "Pure Static", stickers },
+        }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/getFile")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { file_path: "stickers/static.png" } }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/file/bot")) {
+      return new Response(samplePng, { status: 200 });
+    }
+    if (s.includes("/sendDocument")) {
+      const doc = init.body.get("document");
+      sentDocs.push({ filename: doc.name, caption: init.body.get("caption") });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 801 } }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  const bot = createTelegramBot({ BOT_TOKEN: "test_token" }, mockFetch);
+  await bot.handleUpdate({
+    message: {
+      chat: { id: 55 },
+      from: { id: 55, language_code: "en" },
+      text: "https://t.me/addstickers/PureStatic",
+    },
+  });
+
+  assert.equal(sentDocs.length, 1);
+  assert.equal(sentDocs[0].filename, "PureStatic.wastickers");
+  assert.equal(sentDocs[0].caption, null);
+
+  const summary = sentMessages[sentMessages.length - 1];
+  assert.ok(summary.text.includes("Pure Static"));
+  assert.ok(summary.text.includes("5 stickers"));
+  assert.ok(summary.text.includes("1 file"));
+  assert.equal(summary.text.includes("v1 note"), false);
+  assert.equal(summary.text.includes("static thumbnails"), false);
 });
 
 test("POST /api/telegram-webhook routes cleanly and registerTelegramWebhook calls setWebhook", async () => {
@@ -389,10 +504,12 @@ test("createTelegramBot throttles progress editMessageText to >= 3500 ms and pre
         { status: 200 }
       );
     }
-    if (s.includes("/editMessageText")) {
-      const body = JSON.parse(init.body);
-      if (body.text.includes("Converting stickers:")) {
-        progressEdits.push(body.text);
+    if (s.includes("/editMessageText") || s.includes("/deleteMessage")) {
+      if (s.includes("/editMessageText")) {
+        const body = JSON.parse(init.body);
+        if (body.text.includes("Converting stickers:")) {
+          progressEdits.push(body.text);
+        }
       }
       return new Response(JSON.stringify({ ok: true, result: true }), {
         status: 200,

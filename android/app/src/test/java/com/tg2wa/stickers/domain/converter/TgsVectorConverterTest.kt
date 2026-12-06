@@ -28,7 +28,7 @@ class TgsVectorConverterTest {
     }
 
     @Test
-    fun `buildFfmpegArgs uses libwebp_anim, cfr, format=rgba, cap 9_5s, and compression_level 2 on primary pass`() {
+    fun `buildFfmpegArgs uses libwebp_anim, cfr, format=rgba, cap 9_5s, threads 2, and compression_level 1 on primary pass`() {
         val converter = TgsVectorConverter(tempFolder.root)
         val framesDir = File(tempFolder.root, "frames")
         val out = File(tempFolder.root, "out.webp")
@@ -40,7 +40,10 @@ class TgsVectorConverterTest {
         assertEquals("cfr", args[args.indexOf("-fps_mode") + 1])
         assertEquals("0", args[args.indexOf("-loop") + 1])
         assertEquals("9.5", args[args.indexOf("-t") + 1])
-        assertEquals("2", args[args.indexOf("-compression_level") + 1])
+        assertEquals("1", args[args.indexOf("-compression_level") + 1])
+        assertEquals("70", args[args.indexOf("-q:v") + 1])
+        assertEquals("2", args[args.indexOf("-threads") + 1])
+        assertEquals("15", args[args.indexOf("-r") + 1])
         assertEquals("15", args[args.indexOf("-framerate") + 1])
         val vf = args[args.indexOf("-vf") + 1]
         assertTrue(vf.contains("fps=15"))

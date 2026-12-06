@@ -19,6 +19,7 @@ import com.tg2wa.stickers.domain.converter.TgsVectorConverter
 import com.tg2wa.stickers.domain.converter.TrayIconGenerator
 import com.tg2wa.stickers.domain.converter.WebmVideoConverter
 import com.tg2wa.stickers.reporting.CrashReportManager
+import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.SharedPreferencesUpdatePreferences
 import com.tg2wa.stickers.update.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
@@ -68,10 +69,18 @@ class ProxySettingsStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_CRASH_REPORTING, enabled).apply()
     }
 
+    fun getThemeMode(): ThemeMode =
+        ThemeMode.fromStorage(prefs.getString(KEY_THEME_MODE, null))
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.storageValue).apply()
+    }
+
     companion object {
         private const val KEY_PROXY_URL = "proxy_base_url"
         private const val KEY_CUSTOM_BOT_TOKEN = "custom_bot_token"
         private const val KEY_AUTO_CRASH_REPORTING = "auto_crash_reporting_enabled"
+        private const val KEY_THEME_MODE = "theme_mode"
         const val DEFAULT_PROXY_URL = "https://tg2wa-proxy.onrender.com"
     }
 }

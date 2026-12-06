@@ -42,8 +42,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -69,26 +73,21 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.R
-import com.tg2wa.stickers.ui.theme.OceanicBackground
-import com.tg2wa.stickers.ui.theme.OceanicBorder
-import com.tg2wa.stickers.ui.theme.OceanicCyan
-import com.tg2wa.stickers.ui.theme.OceanicError
-import com.tg2wa.stickers.ui.theme.OceanicMint
-import com.tg2wa.stickers.ui.theme.OceanicSurface
-import com.tg2wa.stickers.ui.theme.OceanicSurfaceInset
-import com.tg2wa.stickers.ui.theme.OceanicTextMuted
-import com.tg2wa.stickers.ui.theme.OceanicTextPrimary
+import com.tg2wa.stickers.ui.theme.ThemeMode
+import com.tg2wa.stickers.ui.theme.oceanicColors
 import com.tg2wa.stickers.update.LatestReleaseInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsTab(
     inlineUpdateState: InlineUpdateState,
+    themeMode: ThemeMode,
     autoCrashReportingEnabled: Boolean,
     hasPacksToExport: Boolean,
     isBackupBusy: Boolean,
     onCheckForUpdates: () -> Unit,
     onOpenAvailableUpdate: (LatestReleaseInfo) -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
     onExportBackupClick: () -> Unit,
     onRestoreBackupClick: () -> Unit,
     onAutoCrashReportingChange: (Boolean) -> Unit,
@@ -97,6 +96,7 @@ fun SettingsTab(
     bottomPadding: Dp
 ) {
     val context = LocalContext.current
+    val oceanic = MaterialTheme.oceanicColors
     val appIconBitmap = remember(context.packageName) {
         runCatching {
             context.packageManager.getApplicationIcon(context.packageName)
@@ -108,7 +108,7 @@ fun SettingsTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(OceanicBackground)
+            .background(oceanic.background)
     ) {
         TopAppBar(
             title = {
@@ -120,8 +120,8 @@ fun SettingsTab(
                 )
             },
             colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = OceanicBackground,
-                titleContentColor = OceanicTextPrimary
+                containerColor = oceanic.background,
+                titleContentColor = oceanic.textPrimary
             )
         )
 
@@ -157,7 +157,7 @@ fun SettingsTab(
                             } else {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = OceanicSurfaceInset,
+                                    color = oceanic.surfaceInset,
                                     modifier = Modifier.size(44.dp)
                                 ) {}
                             }
@@ -173,7 +173,7 @@ fun SettingsTab(
                                     ),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = OceanicTextPrimary,
+                                    color = oceanic.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -188,7 +188,7 @@ fun SettingsTab(
                                 onClick = onCheckForUpdates,
                                 enabled = !isChecking,
                                 shape = RoundedCornerShape(50),
-                                border = BorderStroke(1.dp, OceanicBorder),
+                                border = BorderStroke(1.dp, oceanic.border),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 modifier = Modifier.height(34.dp)
                             ) {
@@ -196,15 +196,54 @@ fun SettingsTab(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(14.dp),
                                         strokeWidth = 2.dp,
-                                        color = OceanicCyan
+                                        color = oceanic.cyan
                                     )
                                 } else {
                                     Text(
                                         text = stringResource(R.string.action_check_short),
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = OceanicTextPrimary
+                                        color = oceanic.textPrimary
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "section_appearance") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel(stringResource(R.string.settings_section_appearance))
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        val options = listOf(
+                            ThemeMode.SYSTEM to R.string.theme_mode_system,
+                            ThemeMode.DARK to R.string.theme_mode_dark,
+                            ThemeMode.LIGHT to R.string.theme_mode_light
+                        )
+                        options.forEachIndexed { index, (mode, labelRes) ->
+                            val selected = themeMode == mode
+                            SegmentedButton(
+                                selected = selected,
+                                onClick = { onThemeModeChange(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = index,
+                                    count = options.size
+                                ),
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = oceanic.cyan.copy(alpha = 0.18f),
+                                    activeContentColor = oceanic.cyan,
+                                    activeBorderColor = oceanic.cyan,
+                                    inactiveContainerColor = oceanic.surface,
+                                    inactiveContentColor = oceanic.textMuted,
+                                    inactiveBorderColor = oceanic.border
+                                ),
+                                icon = {}
+                            ) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -218,8 +257,8 @@ fun SettingsTab(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (isBackupBusy) {
                                 LinearProgressIndicator(
-                                    color = OceanicCyan,
-                                    trackColor = OceanicBorder,
+                                    color = oceanic.cyan,
+                                    trackColor = oceanic.border,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -228,29 +267,34 @@ fun SettingsTab(
                                     Icon(
                                         imageVector = Icons.Default.Upload,
                                         contentDescription = null,
-                                        tint = OceanicCyan,
+                                        tint = oceanic.cyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
                                 title = stringResource(R.string.backup_export_row_title),
+                                subtitle = if (!hasPacksToExport) {
+                                    stringResource(R.string.backup_no_packs_subtitle)
+                                } else {
+                                    null
+                                },
                                 enabled = hasPacksToExport && !isBackupBusy,
                                 onClick = onExportBackupClick,
                                 trailing = {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = OceanicTextMuted,
+                                        tint = oceanic.textMuted,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                             )
-                            HorizontalDivider(color = OceanicBorder, thickness = 1.dp)
+                            HorizontalDivider(color = oceanic.border, thickness = 1.dp)
                             SettingsRow(
                                 icon = {
                                     Icon(
                                         imageVector = Icons.Default.Download,
                                         contentDescription = null,
-                                        tint = OceanicCyan,
+                                        tint = oceanic.cyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
@@ -261,7 +305,7 @@ fun SettingsTab(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = OceanicTextMuted,
+                                        tint = oceanic.textMuted,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -281,7 +325,7 @@ fun SettingsTab(
                                     Icon(
                                         imageVector = Icons.Default.Security,
                                         contentDescription = null,
-                                        tint = OceanicCyan,
+                                        tint = oceanic.cyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
@@ -290,17 +334,25 @@ fun SettingsTab(
                                 trailing = {
                                     Switch(
                                         checked = autoCrashReportingEnabled,
-                                        onCheckedChange = onAutoCrashReportingChange
+                                        onCheckedChange = onAutoCrashReportingChange,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = oceanic.onAccent,
+                                            checkedTrackColor = oceanic.cyan,
+                                            checkedBorderColor = oceanic.cyan,
+                                            uncheckedThumbColor = if (oceanic.isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
+                                            uncheckedTrackColor = if (oceanic.isDark) Color(0xFF1E2F42) else Color(0xFFE2E8F0),
+                                            uncheckedBorderColor = if (oceanic.isDark) Color(0xFF475569) else Color(0xFF94A3B8)
+                                        )
                                     )
                                 }
                             )
-                            HorizontalDivider(color = OceanicBorder, thickness = 1.dp)
+                            HorizontalDivider(color = oceanic.border, thickness = 1.dp)
                             SettingsRow(
                                 icon = {
                                     Icon(
                                         imageVector = Icons.Default.BugReport,
                                         contentDescription = null,
-                                        tint = OceanicCyan,
+                                        tint = oceanic.cyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
@@ -310,18 +362,18 @@ fun SettingsTab(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = OceanicTextMuted,
+                                        tint = oceanic.textMuted,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                             )
-                            HorizontalDivider(color = OceanicBorder, thickness = 1.dp)
+                            HorizontalDivider(color = oceanic.border, thickness = 1.dp)
                             SettingsRow(
                                 icon = {
                                     Icon(
                                         imageVector = Icons.Default.Tune,
                                         contentDescription = null,
-                                        tint = OceanicCyan,
+                                        tint = oceanic.cyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
@@ -332,7 +384,7 @@ fun SettingsTab(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = OceanicTextMuted,
+                                        tint = oceanic.textMuted,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -352,7 +404,7 @@ fun SettingsTab(
                                     Icon(
                                         painter = painterResource(R.drawable.ic_telegram),
                                         contentDescription = null,
-                                        tint = OceanicCyan,
+                                        tint = oceanic.cyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
@@ -372,18 +424,18 @@ fun SettingsTab(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                         contentDescription = null,
-                                        tint = OceanicTextMuted,
+                                        tint = oceanic.textMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                             )
-                            HorizontalDivider(color = OceanicBorder, thickness = 1.dp)
+                            HorizontalDivider(color = oceanic.border, thickness = 1.dp)
                             SettingsRow(
                                 icon = {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_github),
                                         contentDescription = null,
-                                        tint = OceanicTextPrimary,
+                                        tint = oceanic.textPrimary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 },
@@ -403,7 +455,7 @@ fun SettingsTab(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                         contentDescription = null,
-                                        tint = OceanicTextMuted,
+                                        tint = oceanic.textMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -423,7 +475,7 @@ private fun SectionLabel(text: String) {
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.8.sp,
-        color = OceanicTextMuted,
+        color = MaterialTheme.oceanicColors.textMuted,
         modifier = Modifier.padding(horizontal = 4.dp)
     )
 }
@@ -433,31 +485,32 @@ private fun InlineUpdateStatusBadge(
     state: InlineUpdateState,
     onUpdateClick: (LatestReleaseInfo) -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
     when (state) {
         InlineUpdateState.Idle -> {
             Text(
                 text = stringResource(R.string.update_idle_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = OceanicTextMuted
+                color = oceanic.textMuted
             )
         }
         InlineUpdateState.Checking -> {
             Text(
                 text = stringResource(R.string.update_checking),
                 style = MaterialTheme.typography.bodySmall,
-                color = OceanicCyan
+                color = oceanic.cyan
             )
         }
         is InlineUpdateState.UpToDate -> {
             Surface(
                 shape = RoundedCornerShape(50),
-                color = OceanicMint.copy(alpha = 0.16f)
+                color = oceanic.mint.copy(alpha = 0.16f)
             ) {
                 Text(
                     text = stringResource(R.string.update_inline_up_to_date),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = OceanicMint,
+                    color = oceanic.mint,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
@@ -466,8 +519,8 @@ private fun InlineUpdateStatusBadge(
             Surface(
                 onClick = { onUpdateClick(state.release) },
                 shape = RoundedCornerShape(50),
-                color = OceanicCyan.copy(alpha = 0.18f),
-                border = BorderStroke(1.dp, OceanicCyan.copy(alpha = 0.5f))
+                color = oceanic.cyan.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, oceanic.cyan.copy(alpha = 0.5f))
             ) {
                 Text(
                     text = stringResource(
@@ -476,7 +529,7 @@ private fun InlineUpdateStatusBadge(
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = OceanicCyan,
+                    color = oceanic.cyan,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
@@ -485,7 +538,7 @@ private fun InlineUpdateStatusBadge(
             Text(
                 text = stringResource(R.string.update_inline_error),
                 style = MaterialTheme.typography.bodySmall,
-                color = OceanicError
+                color = oceanic.error
             )
         }
     }
@@ -500,6 +553,7 @@ private fun SettingsRow(
     onClick: () -> Unit,
     trailing: @Composable () -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -522,7 +576,7 @@ private fun SettingsRow(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                color = if (enabled) OceanicTextPrimary else OceanicTextMuted,
+                color = if (enabled) oceanic.textPrimary else oceanic.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -530,7 +584,7 @@ private fun SettingsRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = OceanicTextMuted,
+                    color = oceanic.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -547,6 +601,7 @@ fun ReportIssueDialog(
     onSubmit: (note: String, category: IssueCategory?, onFailed: (String?) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
     var issueNote by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<IssueCategory?>(null) }
     var inlineError by remember { mutableStateOf<String?>(null) }
@@ -555,7 +610,7 @@ fun ReportIssueDialog(
         onDismissRequest = {
             if (!isSending) onDismiss()
         },
-        containerColor = OceanicSurface,
+        containerColor = oceanic.surface,
         title = {
             Text(text = stringResource(R.string.report_issue_dialog_title))
         },
@@ -564,7 +619,7 @@ fun ReportIssueDialog(
                 Text(
                     text = stringResource(R.string.report_issue_dialog_hint),
                     style = MaterialTheme.typography.bodySmall,
-                    color = OceanicTextMuted
+                    color = oceanic.textMuted
                 )
 
                 FlowRow(
@@ -589,10 +644,10 @@ fun ReportIssueDialog(
                             label = { Text(stringResource(labelRes)) },
                             shape = RoundedCornerShape(50),
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = OceanicSurfaceInset,
-                                labelColor = OceanicTextMuted,
-                                selectedContainerColor = OceanicCyan,
-                                selectedLabelColor = Color(0xFF042230)
+                                containerColor = oceanic.surfaceInset,
+                                labelColor = oceanic.textMuted,
+                                selectedContainerColor = oceanic.cyan,
+                                selectedLabelColor = oceanic.onAccent
                             )
                         )
                     }
@@ -615,7 +670,7 @@ fun ReportIssueDialog(
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = OceanicError
+                        color = oceanic.error
                     )
                 }
             }

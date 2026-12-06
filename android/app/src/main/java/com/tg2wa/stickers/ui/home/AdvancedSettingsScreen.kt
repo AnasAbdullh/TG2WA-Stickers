@@ -53,13 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tg2wa.stickers.R
-import com.tg2wa.stickers.ui.theme.OceanicBackground
-import com.tg2wa.stickers.ui.theme.OceanicBorder
-import com.tg2wa.stickers.ui.theme.OceanicCyan
-import com.tg2wa.stickers.ui.theme.OceanicSurface
-import com.tg2wa.stickers.ui.theme.OceanicSurfaceInset
-import com.tg2wa.stickers.ui.theme.OceanicTextMuted
-import com.tg2wa.stickers.ui.theme.OceanicTextPrimary
+import com.tg2wa.stickers.ui.theme.oceanicColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,6 +61,7 @@ fun AdvancedSettingsScreen(
     viewModel: HomeViewModel,
     onBack: () -> Unit
 ) {
+    val oceanic = MaterialTheme.oceanicColors
     val proxyBaseUrl by viewModel.proxyBaseUrl.collectAsStateWithLifecycle()
     val customBotToken by viewModel.customBotToken.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
@@ -84,7 +79,7 @@ fun AdvancedSettingsScreen(
     }
 
     Scaffold(
-        containerColor = OceanicBackground,
+        containerColor = oceanic.background,
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -104,9 +99,9 @@ fun AdvancedSettingsScreen(
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = OceanicBackground,
-                    titleContentColor = OceanicTextPrimary,
-                    navigationIconContentColor = OceanicTextPrimary
+                    containerColor = oceanic.background,
+                    titleContentColor = oceanic.textPrimary,
+                    navigationIconContentColor = oceanic.textPrimary
                 )
             )
         },
@@ -116,7 +111,7 @@ fun AdvancedSettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(OceanicBackground)
+                .background(oceanic.background)
                 .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
@@ -135,12 +130,12 @@ fun AdvancedSettingsScreen(
                         text = stringResource(R.string.proxy_dialog_label),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = OceanicTextPrimary
+                        color = oceanic.textPrimary
                     )
                     Text(
                         text = stringResource(R.string.proxy_dialog_subtitle),
                         style = MaterialTheme.typography.bodySmall,
-                        color = OceanicTextMuted
+                        color = oceanic.textMuted
                     )
                     OutlinedTextField(
                         value = draftUrl,
@@ -149,10 +144,10 @@ fun AdvancedSettingsScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = OceanicSurfaceInset,
-                            unfocusedContainerColor = OceanicSurfaceInset,
-                            focusedBorderColor = OceanicCyan,
-                            unfocusedBorderColor = OceanicBorder
+                            focusedContainerColor = oceanic.surfaceInset,
+                            unfocusedContainerColor = oceanic.surfaceInset,
+                            focusedBorderColor = oceanic.cyan,
+                            unfocusedBorderColor = oceanic.border
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -163,7 +158,7 @@ fun AdvancedSettingsScreen(
                         TextButton(onClick = { draftUrl = viewModel.resetProxyBaseUrl() }) {
                             Text(
                                 text = stringResource(R.string.action_reset),
-                                color = OceanicCyan
+                                color = oceanic.cyan
                             )
                         }
                     }
@@ -181,7 +176,7 @@ fun AdvancedSettingsScreen(
                         text = stringResource(R.string.bot_token_label),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = OceanicTextPrimary
+                        color = oceanic.textPrimary
                     )
                     OutlinedTextField(
                         value = draftToken,
@@ -191,10 +186,10 @@ fun AdvancedSettingsScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = OceanicSurfaceInset,
-                            unfocusedContainerColor = OceanicSurfaceInset,
-                            focusedBorderColor = OceanicCyan,
-                            unfocusedBorderColor = OceanicBorder
+                            focusedContainerColor = oceanic.surfaceInset,
+                            unfocusedContainerColor = oceanic.surfaceInset,
+                            focusedBorderColor = oceanic.cyan,
+                            unfocusedBorderColor = oceanic.border
                         ),
                         visualTransformation = if (tokenVisible) {
                             VisualTransformation.None
@@ -238,12 +233,12 @@ fun AdvancedSettingsScreen(
                             imageVector = Icons.AutoMirrored.Filled.HelpOutline,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
-                            tint = OceanicCyan
+                            tint = oceanic.cyan
                         )
                         Text(
                             text = stringResource(R.string.bot_token_guide_toggle),
                             style = MaterialTheme.typography.labelLarge,
-                            color = OceanicCyan
+                            color = oceanic.cyan
                         )
                     }
                 }
@@ -270,13 +265,13 @@ fun AdvancedSettingsScreen(
     if (showTokenHelpDialog) {
         AlertDialog(
             onDismissRequest = { showTokenHelpDialog = false },
-            containerColor = OceanicSurface,
+            containerColor = oceanic.surface,
             title = { Text(stringResource(R.string.bot_token_guide_toggle)) },
             text = {
                 Text(
                     text = stringResource(R.string.bot_token_guide_steps),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = OceanicTextMuted
+                    color = oceanic.textMuted
                 )
             },
             confirmButton = {

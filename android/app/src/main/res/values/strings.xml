@@ -199,4 +199,11 @@
     <string name="issue_category_whatsapp">WhatsApp Add</string>
     <string name="issue_category_ui">UI / Display</string>
     <string name="issue_category_suggestion">Suggestion</string>
+    <string name="settings_section_appearance">APPEARANCE</string>
+    <string name="theme_mode_system">System</string>
+    <string name="theme_mode_dark">Dark</string>
+    <string name="theme_mode_light">Light</string>
+    <string name="packs_empty_subtitle">Import a pack from Telegram or create one from your device in the Import tab.</string>
+    <string name="action_go_to_import">Go to Import</string>
+    <string name="backup_no_packs_subtitle">No packs to export</string>
 </resources>

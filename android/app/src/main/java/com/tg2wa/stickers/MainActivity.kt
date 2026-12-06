@@ -11,9 +11,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.unit.IntOffset
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -48,7 +56,8 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            TG2WATheme {
+            val themeMode by homeViewModel.themeMode.collectAsStateWithLifecycle()
+            TG2WATheme(themeMode = themeMode) {
                 TG2WANavHost(
                     homeViewModel = homeViewModel,
                     onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded
@@ -118,7 +127,17 @@ private fun TG2WANavHost(
         }
     }
 
-    NavHost(navController = navController, startDestination = "home") {
+    val slideSpec = tween<IntOffset>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val fadeSpec = tween<Float>(durationMillis = 150)
+
+    NavHost(
+        navController = navController,
+        startDestination = "home",
+        enterTransition = { slideInHorizontally(slideSpec) { it } + fadeIn(fadeSpec) },
+        exitTransition = { slideOutHorizontally(slideSpec) { -it / 4 } },
+        popEnterTransition = { slideInHorizontally(slideSpec) { -it / 4 } },
+        popExitTransition = { slideOutHorizontally(slideSpec) { it } }
+    ) {
         composable("home") {
             HomeScreen(
                 viewModel = homeViewModel,

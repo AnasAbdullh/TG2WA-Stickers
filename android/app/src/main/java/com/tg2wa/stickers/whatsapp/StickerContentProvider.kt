@@ -12,6 +12,7 @@ import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.data.local.AppDatabase
 import com.tg2wa.stickers.data.local.StickerPackWithStickers
 import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
+import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.util.AppLog
 import java.io.File
 import java.io.FileNotFoundException
@@ -55,11 +56,12 @@ class StickerContentProvider : ContentProvider() {
 
             when (code) {
                 METADATA_CODE -> {
-                    val packs = dao.getAllPacksWithStickers().filter { item ->
+                    val allPacks = dao.getAllPacksWithStickers()
+                    val packs = allPacks.filter { item ->
                         item.stickers.count { it.isSelected } >= 3
                     }
                     AppLog.d(WA_LOG_TAG, "query METADATA returning ${packs.size} pack(s)")
-                    buildMetadataCursor(packs)
+                    buildMetadataCursor(packs, allPacks)
                 }
 
                 METADATA_CODE_FOR_SINGLE_PACK -> {
@@ -68,7 +70,8 @@ class StickerContentProvider : ContentProvider() {
                         AppLog.w(WA_LOG_TAG, "query METADATA_SINGLE missing identifier in uri=$uri")
                         return buildMetadataCursor(emptyList())
                     }
-                    val pack = dao.getPackWithStickers(identifier)
+                    val allPacks = dao.getAllPacksWithStickers()
+                    val pack = allPacks.firstOrNull { it.pack.identifier == identifier }
                     if (pack == null) {
                         AppLog.w(WA_LOG_TAG, "query METADATA_SINGLE pack not found for id=$identifier")
                     } else {
@@ -82,7 +85,7 @@ class StickerContentProvider : ContentProvider() {
                                 "stickers=${pack.stickers.count { it.isSelected }}"
                         )
                     }
-                    buildMetadataCursor(listOfNotNull(pack))
+                    buildMetadataCursor(listOfNotNull(pack), allPacks)
                 }
 
                 STICKERS_CODE -> {
@@ -196,14 +199,30 @@ class StickerContentProvider : ContentProvider() {
 
     private fun callerName(): String? = runCatching { callingPackage }.getOrNull()
 
-    private fun buildMetadataCursor(packs: List<StickerPackWithStickers>): MatrixCursor {
+    private fun buildMetadataCursor(
+        packs: List<StickerPackWithStickers>,
+        allPacks: List<StickerPackWithStickers> = packs
+    ): MatrixCursor {
+        val groupedBySource = allPacks
+            .map { it.pack }
+            .filter { it.sourceTelegramName.isNotBlank() }
+            .groupBy { it.sourceTelegramName }
+            .mapValues { (_, list) -> PackGroupHelper.sortPackEntities(list) }
+
         val cursor = MatrixCursor(METADATA_COLUMNS, packs.size)
         for (item in packs) {
             val pack = item.pack
+            val siblings = groupedBySource[pack.sourceTelegramName].orEmpty()
+            val resolvedExportName = if (siblings.size > 1) {
+                val partIdx = siblings.indexOfFirst { it.identifier == pack.identifier }.coerceAtLeast(0)
+                PackGroupHelper.formatExportPackName(pack.name, partIdx + 1, siblings.size)
+            } else {
+                PackGroupHelper.extractBaseTitle(pack.name).ifEmpty { pack.name }
+            }
             cursor.addRow(
                 arrayOf<Any>(
                     pack.identifier,
-                    pack.name,
+                    resolvedExportName,
                     pack.publisher,
                     pack.trayImageFile,
                     "",
