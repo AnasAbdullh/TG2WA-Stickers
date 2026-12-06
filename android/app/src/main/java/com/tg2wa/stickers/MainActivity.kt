@@ -34,7 +34,11 @@ import com.tg2wa.stickers.ui.detail.PackDetailViewModel
 import com.tg2wa.stickers.ui.home.AdvancedSettingsScreen
 import com.tg2wa.stickers.ui.home.HomeScreen
 import com.tg2wa.stickers.ui.home.HomeViewModel
+import com.tg2wa.stickers.ui.preview.TelegramPackPreviewScreen
+import com.tg2wa.stickers.ui.preview.TelegramPackPreviewViewModel
 import com.tg2wa.stickers.ui.theme.TG2WATheme
+import com.tg2wa.stickers.ui.vault.WhatsAppVaultScreen
+import com.tg2wa.stickers.ui.vault.WhatsAppVaultViewModel
 import com.tg2wa.stickers.util.IncomingShareAction
 import com.tg2wa.stickers.util.ShareIntentParser
 
@@ -146,8 +150,55 @@ private fun TG2WANavHost(
                     val encoded = Uri.encode(packId)
                     navController.navigate("detail/$encoded")
                 },
+                onOpenWhatsAppVault = {
+                    navController.navigate("whatsapp_vault")
+                },
+                onOpenTelegramPreview = { packName ->
+                    val encoded = Uri.encode(packName)
+                    navController.navigate("telegram_preview/$encoded")
+                },
                 onOpenAdvancedSettings = {
                     navController.navigate("advanced_settings")
+                }
+            )
+        }
+
+        composable("whatsapp_vault") {
+            val vaultViewModel: WhatsAppVaultViewModel = viewModel()
+            LaunchedEffect(Unit) {
+                homeViewModel.recordScreenChange("WhatsAppVault")
+            }
+            WhatsAppVaultScreen(
+                viewModel = vaultViewModel,
+                onBack = { navController.popBackStack() },
+                onOpenPackDetail = { packId ->
+                    val encoded = Uri.encode(packId)
+                    navController.navigate("detail/$encoded")
+                }
+            )
+        }
+
+        composable(
+            route = "telegram_preview/{packName}",
+            arguments = listOf(navArgument("packName") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val rawName = backStackEntry.arguments?.getString("packName").orEmpty()
+            val packName = Uri.decode(rawName)
+            val previewViewModel: TelegramPackPreviewViewModel = viewModel()
+            LaunchedEffect(packName) {
+                homeViewModel.recordScreenChange("TelegramPackPreview")
+            }
+            TelegramPackPreviewScreen(
+                packNameOrUrl = packName,
+                viewModel = previewViewModel,
+                onBack = { navController.popBackStack() },
+                onImportFullPack = { resolvedPackName ->
+                    onRequestNotificationPermission()
+                    homeViewModel.startImport(resolvedPackName, fromExternalIntent = true)
+                },
+                onOpenPackDetail = { packId ->
+                    val encoded = Uri.encode(packId)
+                    navController.navigate("detail/$encoded")
                 }
             )
         }

@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.SavedTelegramPackRecord
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.data.remote.ProxyApiClient
 import com.tg2wa.stickers.domain.model.ConversionProgress
@@ -105,6 +106,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _themeMode = MutableStateFlow(proxySettings.getThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    val defaultPublisherName: StateFlow<String> = proxySettings.defaultPublisherFlow
+    val savedTelegramPacks: StateFlow<List<SavedTelegramPackRecord>> = proxySettings.savedTelegramPacksFlow
 
     private val _isSendingIssueReport = MutableStateFlow(false)
     val isSendingIssueReport: StateFlow<Boolean> = _isSendingIssueReport.asStateFlow()
@@ -279,6 +283,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         proxySettings.setThemeMode(mode)
         _themeMode.value = mode
         CrashReportManager.recordDiagnostic("theme: ${mode.storageValue}")
+    }
+
+    fun setDefaultPublisherName(name: String) {
+        proxySettings.setDefaultPublisherName(name)
+        _feedbackMessage.value = app.getString(R.string.settings_saved)
+    }
+
+    fun removeSavedTelegramPack(name: String) {
+        proxySettings.removeSavedTelegramPack(name)
+    }
+
+    fun clearSavedTelegramPacks() {
+        proxySettings.clearSavedTelegramPacks()
+    }
+
+    fun parsePackNameOrShowError(rawInput: String = _inputText.value): String? {
+        val parsed = ProxyApiClient.parsePackName(rawInput)
+        if (parsed == null) {
+            _feedbackMessage.value = app.getString(R.string.invalid_pack_input)
+        }
+        return parsed
     }
 
     fun submitIssueReport(

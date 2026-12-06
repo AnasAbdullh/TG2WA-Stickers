@@ -35,8 +35,8 @@ android {
         applicationId = "com.tg2wa.stickers"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PROXY_BASE_URL", "\"$proxyBaseUrl\"")
@@ -137,6 +137,7 @@ dependencies {
     ksp(libs.androidx.room.compiler)
 
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.documentfile)
 
     implementation(libs.okhttp)
     implementation(libs.okhttp.dnsoverhttps)

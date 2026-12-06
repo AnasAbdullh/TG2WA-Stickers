@@ -4,9 +4,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,14 +36,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +62,8 @@ import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -86,16 +96,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
+import com.tg2wa.stickers.ui.common.MediaExportSheet
 import com.tg2wa.stickers.ui.common.WhatsAppExportController
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
+import com.tg2wa.stickers.ui.theme.oceanicColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun PackDetailScreen(
     initialPackIdentifier: String,
@@ -105,6 +118,7 @@ fun PackDetailScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val oceanic = MaterialTheme.oceanicColors
 
     LaunchedEffect(initialPackIdentifier) {
         viewModel.selectPack(initialPackIdentifier)
@@ -112,6 +126,11 @@ fun PackDetailScreen(
 
     val relatedPacks by viewModel.relatedPacks.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val defaultPublisher by viewModel.defaultPublisher.collectAsStateWithLifecycle()
+    val isResigning by viewModel.isResigning.collectAsStateWithLifecycle()
+    val isExportingMedia by viewModel.isExportingMedia.collectAsStateWithLifecycle()
+    val exportProgress by viewModel.exportProgress.collectAsStateWithLifecycle()
+    val showDuplicateTip by viewModel.showDuplicateTip.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTabIndex by remember(initialPackIdentifier, relatedPacks.size) {
@@ -132,6 +151,8 @@ fun PackDetailScreen(
 
     var showTrayOptionsSheet by remember { mutableStateOf(false) }
     var showPickFromPackDialog by remember { mutableStateOf(false) }
+    var showResignDialog by remember { mutableStateOf(false) }
+    var exportTargets by remember { mutableStateOf<List<StickerItem>>(emptyList()) }
     var isSequentialAdding by remember { mutableStateOf(false) }
     var sequentialJob by remember { mutableStateOf<Job?>(null) }
     var locallyAddedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -273,6 +294,33 @@ fun PackDetailScreen(
                             contentDescription = stringResource(R.string.action_back)
                         )
                     }
+                },
+                actions = {
+                    if (currentPack != null) {
+                        IconButton(
+                            onClick = {
+                                val selected = currentPack.stickers.filter { it.isSelected }
+                                if (selected.isEmpty()) {
+                                    viewModel.showFeedback(context.getString(R.string.local_no_supported_files))
+                                } else {
+                                    exportTargets = selected
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SaveAlt,
+                                contentDescription = stringResource(R.string.action_export_gallery),
+                                tint = oceanic.cyan
+                            )
+                        }
+                        IconButton(onClick = { showResignDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.DriveFileRenameOutline,
+                                contentDescription = stringResource(R.string.action_resign_pack),
+                                tint = oceanic.mint
+                            )
+                        }
+                    }
                 }
             )
         },
@@ -315,6 +363,47 @@ fun PackDetailScreen(
                                         }
                                     ) {
                                         Text(stringResource(R.string.action_stop))
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showDuplicateTip) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = oceanic.cyan.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, oceanic.cyan.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Info,
+                                        contentDescription = null,
+                                        tint = oceanic.cyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.resign_whatsapp_duplicate_tip),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = oceanic.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = viewModel::dismissDuplicateTip,
+                                        modifier = Modifier.size(22.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = stringResource(R.string.action_close),
+                                            tint = oceanic.textMuted,
+                                            modifier = Modifier.size(15.dp)
+                                        )
                                     }
                                 }
                             }
@@ -731,9 +820,14 @@ fun PackDetailScreen(
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                viewModel.toggleStickerSelection(currentPack, sticker.id)
-                            }
+                            .combinedClickable(
+                                onClick = {
+                                    viewModel.toggleStickerSelection(currentPack, sticker.id)
+                                },
+                                onLongClick = {
+                                    exportTargets = listOf(sticker)
+                                }
+                            )
                     ) {
                         Box(
                             modifier = Modifier
@@ -868,6 +962,176 @@ fun PackDetailScreen(
                     Text(stringResource(R.string.action_cancel))
                 }
             }
+        )
+    }
+
+    if (showResignDialog && currentPack != null) {
+        var resignName by remember(currentPack.identifier, cleanCurrentName) {
+            mutableStateOf(draftName.ifBlank { cleanCurrentName })
+        }
+        var resignPublisher by remember(currentPack.identifier, defaultPublisher) {
+            mutableStateOf(
+                draftPublisher.ifBlank { currentPack.publisher }.ifBlank { defaultPublisher }
+            )
+        }
+        var replaceOldPack by remember { mutableStateOf(true) }
+        var applyToAllParts by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isResigning) showResignDialog = false },
+            containerColor = oceanic.surface,
+            title = { Text(stringResource(R.string.resign_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.resign_dialog_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = oceanic.textMuted
+                    )
+                    OutlinedTextField(
+                        value = resignName,
+                        onValueChange = { resignName = it.take(128) },
+                        label = { Text(stringResource(R.string.label_pack_name)) },
+                        singleLine = true,
+                        enabled = !isResigning,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = resignPublisher,
+                        onValueChange = { resignPublisher = it.take(128) },
+                        label = { Text(stringResource(R.string.label_publisher)) },
+                        singleLine = true,
+                        enabled = !isResigning,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.resign_replace_old_toggle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = oceanic.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val resignSwitchColors = if (oceanic.isDark) {
+                            SwitchDefaults.colors(
+                                checkedThumbColor = Color(0xFF07131C),
+                                checkedTrackColor = oceanic.mint,
+                                checkedBorderColor = oceanic.mint,
+                                uncheckedThumbColor = Color(0xFFE2EEF8),
+                                uncheckedTrackColor = Color(0xFF1E3244),
+                                uncheckedBorderColor = Color(0xFF5682A3)
+                            )
+                        } else {
+                            SwitchDefaults.colors(
+                                checkedTrackColor = oceanic.mint,
+                                checkedBorderColor = oceanic.mint
+                            )
+                        }
+                        Switch(
+                            checked = replaceOldPack,
+                            onCheckedChange = { if (!isResigning) replaceOldPack = it },
+                            colors = resignSwitchColors
+                        )
+                    }
+                    if (relatedPacks.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.resign_all_parts_toggle, relatedPacks.size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = oceanic.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = applyToAllParts,
+                                onCheckedChange = { if (!isResigning) applyToAllParts = it },
+                                colors = if (oceanic.isDark) {
+                                    SwitchDefaults.colors(
+                                        checkedThumbColor = Color(0xFF07131C),
+                                        checkedTrackColor = oceanic.mint,
+                                        checkedBorderColor = oceanic.mint,
+                                        uncheckedThumbColor = Color(0xFFE2EEF8),
+                                        uncheckedTrackColor = Color(0xFF1E3244),
+                                        uncheckedBorderColor = Color(0xFF5682A3)
+                                    )
+                                } else {
+                                    SwitchDefaults.colors(
+                                        checkedTrackColor = oceanic.mint,
+                                        checkedBorderColor = oceanic.mint
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isResigning && resignName.isNotBlank() && resignPublisher.isNotBlank(),
+                    onClick = {
+                        viewModel.resignPack(
+                            currentPack = currentPack,
+                            relatedPacks = relatedPacks,
+                            newName = resignName,
+                            newPublisher = resignPublisher,
+                            replaceOldPack = replaceOldPack,
+                            applyToAllParts = applyToAllParts
+                        ) {
+                            selectedTabIndex = 0
+                            showResignDialog = false
+                        }
+                    }
+                ) {
+                    if (isResigning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.action_resign_pack))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isResigning,
+                    onClick = { showResignDialog = false }
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (currentPack != null) {
+        MediaExportSheet(
+            visible = exportTargets.isNotEmpty(),
+            selectedCount = exportTargets.size,
+            hasAnimatedSelection = currentPack.animatedStickerPack,
+            isExporting = isExportingMedia,
+            exportCurrent = exportProgress.first,
+            exportTotal = exportProgress.second,
+            onSelectFormat = { format ->
+                viewModel.exportStickersToMedia(
+                    stickers = exportTargets,
+                    packName = cleanCurrentName,
+                    isAnimated = currentPack.animatedStickerPack,
+                    format = format
+                ) {
+                    exportTargets = emptyList()
+                }
+            },
+            onPermissionDenied = {
+                viewModel.showFeedback(context.getString(R.string.export_storage_permission_needed))
+            },
+            onDismiss = { exportTargets = emptyList() }
         )
     }
 }

@@ -132,4 +132,25 @@ interface StickerPackDao {
             insertStickers(stickers)
         }
     }
+
+    @Transaction
+    suspend fun insertPackBundles(
+        bundles: List<Pair<StickerPackEntity, List<StickerEntity>>>
+    ) {
+        for ((pack, stickers) in bundles) {
+            deleteStickersForPack(pack.identifier)
+            insertPack(pack)
+            insertStickers(stickers)
+        }
+    }
+
+    @Transaction
+    suspend fun appendStickersToPack(
+        identifier: String,
+        newStickers: List<StickerEntity>,
+        newImageDataVersion: String
+    ) {
+        insertStickers(newStickers)
+        updatePackVersion(identifier, newImageDataVersion)
+    }
 }

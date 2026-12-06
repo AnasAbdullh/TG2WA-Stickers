@@ -18,6 +18,8 @@ import com.tg2wa.stickers.domain.converter.StaticWebpConverter
 import com.tg2wa.stickers.domain.converter.TgsVectorConverter
 import com.tg2wa.stickers.domain.converter.TrayIconGenerator
 import com.tg2wa.stickers.domain.converter.WebmVideoConverter
+import com.tg2wa.stickers.domain.export.StickerMediaExporter
+import com.tg2wa.stickers.domain.metadata.StickerResignProcessor
 import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.SharedPreferencesUpdatePreferences
@@ -25,12 +27,38 @@ import com.tg2wa.stickers.update.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.io.File
 
+@Serializable
+data class SavedTelegramPackRecord(
+    val name: String,
+    val title: String,
+    val url: String,
+    val stickerCount: Int,
+    val savedAt: Long,
+    val isEmojiPack: Boolean = false
+)
+
 class ProxySettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("tg2wa_settings", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val _defaultPublisherFlow = MutableStateFlow(getDefaultPublisherName())
+    val defaultPublisherFlow: StateFlow<String> = _defaultPublisherFlow.asStateFlow()
+
+    private val _whatsappVaultTreeUriFlow = MutableStateFlow(getWhatsappVaultTreeUri())
+    val whatsappVaultTreeUriFlow: StateFlow<String> = _whatsappVaultTreeUriFlow.asStateFlow()
+
+    private val _savedTelegramPacksFlow = MutableStateFlow(parseSavedTelegramPacks(getSavedTelegramPacksJson()))
+    val savedTelegramPacksFlow: StateFlow<List<SavedTelegramPackRecord>> = _savedTelegramPacksFlow.asStateFlow()
 
     fun getProxyBaseUrl(): String =
         prefs.getString(KEY_PROXY_URL, null)?.trim()?.takeIf { it.isNotEmpty() }
@@ -76,12 +104,90 @@ class ProxySettingsStore(context: Context) {
         prefs.edit().putString(KEY_THEME_MODE, mode.storageValue).apply()
     }
 
+    fun getDefaultPublisherName(): String =
+        prefs.getString(KEY_DEFAULT_PUBLISHER_NAME, null)?.trim().orEmpty()
+
+    fun getEffectiveDefaultPublisher(): String =
+        getDefaultPublisherName().ifBlank { DEFAULT_FALLBACK_PUBLISHER }
+
+    fun setDefaultPublisherName(name: String) {
+        val cleaned = name.trim().take(128)
+        if (cleaned.isEmpty()) {
+            prefs.edit().remove(KEY_DEFAULT_PUBLISHER_NAME).apply()
+        } else {
+            prefs.edit().putString(KEY_DEFAULT_PUBLISHER_NAME, cleaned).apply()
+        }
+        _defaultPublisherFlow.value = cleaned
+    }
+
+    fun getWhatsappVaultTreeUri(): String =
+        prefs.getString(KEY_WHATSAPP_VAULT_TREE_URI, null)?.trim().orEmpty()
+
+    fun setWhatsappVaultTreeUri(uriString: String) {
+        val cleaned = uriString.trim()
+        if (cleaned.isEmpty()) {
+            prefs.edit().remove(KEY_WHATSAPP_VAULT_TREE_URI).apply()
+        } else {
+            prefs.edit().putString(KEY_WHATSAPP_VAULT_TREE_URI, cleaned).apply()
+        }
+        _whatsappVaultTreeUriFlow.value = cleaned
+    }
+
+    fun getSavedTelegramPacksJson(): String =
+        prefs.getString(KEY_SAVED_TELEGRAM_PACKS_JSON, null)?.takeIf { it.isNotBlank() } ?: "[]"
+
+    fun setSavedTelegramPacksJson(rawJson: String) {
+        val parsed = parseSavedTelegramPacks(rawJson)
+        val encoded = runCatching { json.encodeToString(parsed) }.getOrDefault("[]")
+        prefs.edit().putString(KEY_SAVED_TELEGRAM_PACKS_JSON, encoded).apply()
+        _savedTelegramPacksFlow.value = parsed
+    }
+
+    fun getSavedTelegramPacks(): List<SavedTelegramPackRecord> =
+        parseSavedTelegramPacks(getSavedTelegramPacksJson())
+
+    fun recordSavedTelegramPack(record: SavedTelegramPackRecord) {
+        val cleanName = record.name.trim()
+        if (cleanName.isEmpty()) return
+        val existing = getSavedTelegramPacks().filterNot { it.name.equals(cleanName, ignoreCase = true) }
+        val updated = (listOf(record.copy(name = cleanName)) + existing)
+            .sortedByDescending { it.savedAt }
+            .take(MAX_SAVED_TELEGRAM_PACKS)
+        val encoded = runCatching { json.encodeToString(updated) }.getOrDefault("[]")
+        prefs.edit().putString(KEY_SAVED_TELEGRAM_PACKS_JSON, encoded).apply()
+        _savedTelegramPacksFlow.value = updated
+    }
+
+    fun removeSavedTelegramPack(name: String) {
+        val updated = getSavedTelegramPacks().filterNot { it.name.equals(name.trim(), ignoreCase = true) }
+        val encoded = runCatching { json.encodeToString(updated) }.getOrDefault("[]")
+        prefs.edit().putString(KEY_SAVED_TELEGRAM_PACKS_JSON, encoded).apply()
+        _savedTelegramPacksFlow.value = updated
+    }
+
+    fun clearSavedTelegramPacks() {
+        prefs.edit().putString(KEY_SAVED_TELEGRAM_PACKS_JSON, "[]").apply()
+        _savedTelegramPacksFlow.value = emptyList()
+    }
+
+    private fun parseSavedTelegramPacks(rawJson: String): List<SavedTelegramPackRecord> =
+        runCatching {
+            json.decodeFromString<List<SavedTelegramPackRecord>>(rawJson)
+                .filter { it.name.isNotBlank() }
+                .sortedByDescending { it.savedAt }
+        }.getOrDefault(emptyList())
+
     companion object {
         private const val KEY_PROXY_URL = "proxy_base_url"
         private const val KEY_CUSTOM_BOT_TOKEN = "custom_bot_token"
         private const val KEY_AUTO_CRASH_REPORTING = "auto_crash_reporting_enabled"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DEFAULT_PUBLISHER_NAME = "default_publisher_name"
+        private const val KEY_WHATSAPP_VAULT_TREE_URI = "whatsapp_vault_tree_uri"
+        private const val KEY_SAVED_TELEGRAM_PACKS_JSON = "saved_telegram_packs_json"
+        private const val MAX_SAVED_TELEGRAM_PACKS = 50
         const val DEFAULT_PROXY_URL = "https://tg2wa-proxy.onrender.com"
+        const val DEFAULT_FALLBACK_PUBLISHER = "TG2WA Stickers"
     }
 }
 
@@ -107,20 +213,38 @@ class AppContainer(context: Context) {
     private val ffmpegRunner = FFmpegKitRunner()
     private val permanentStickersDir: File = File(appContext.filesDir, "stickers").apply { mkdirs() }
     private val tempFramesDir: File = File(appContext.cacheDir, "converter_tmp").apply { mkdirs() }
+    private val staticWebpConverter = StaticWebpConverter(ffmpegRunner, tempFramesDir)
+    private val webmVideoConverter = WebmVideoConverter(ffmpegRunner, tempFramesDir)
+    private val tgsVectorConverter = TgsVectorConverter(tempFramesDir, ffmpegRunner)
+    private val trayIconGenerator = TrayIconGenerator(tempFramesDir, ffmpegRunner)
+
+    val resignProcessor: StickerResignProcessor = StickerResignProcessor(
+        staticWebpConverter = staticWebpConverter,
+        webmVideoConverter = webmVideoConverter,
+        ffmpegRunner = ffmpegRunner,
+        tempRootDir = tempFramesDir
+    )
+
+    val mediaExporter: StickerMediaExporter = StickerMediaExporter(
+        context = appContext,
+        ffmpegRunner = ffmpegRunner
+    )
 
     val conversionEngine: ConversionEngine = ConversionEngine(
-        staticWebpConverter = StaticWebpConverter(ffmpegRunner, tempFramesDir),
-        webmVideoConverter = WebmVideoConverter(ffmpegRunner, tempFramesDir),
-        tgsVectorConverter = TgsVectorConverter(tempFramesDir, ffmpegRunner),
-        trayIconGenerator = TrayIconGenerator(tempFramesDir, ffmpegRunner),
-        permanentStickersRoot = permanentStickersDir
+        staticWebpConverter = staticWebpConverter,
+        webmVideoConverter = webmVideoConverter,
+        tgsVectorConverter = tgsVectorConverter,
+        trayIconGenerator = trayIconGenerator,
+        permanentStickersRoot = permanentStickersDir,
+        resignProcessor = resignProcessor
     )
 
     val repository: StickerPackRepository = StickerPackRepository(
         context = appContext,
         dao = database.stickerPackDao(),
         apiClient = apiClient,
-        conversionEngine = conversionEngine
+        conversionEngine = conversionEngine,
+        resignProcessor = resignProcessor
     )
 }
 

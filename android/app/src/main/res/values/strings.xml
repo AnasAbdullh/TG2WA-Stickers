@@ -128,6 +128,7 @@
     <string name="pack_type_static">Static</string>
     <string name="pack_type_mixed">Mixed</string>
     <string name="pack_group_progress_added">%1$d/%2$d Added</string>
+    <string name="action_added_pill">Added</string>
     <string name="action_open_short">Open</string>
     <string name="action_add_part_short">Add %1$d/%2$d</string>
     <string name="delete_group_dialog_title">Delete all %1$d parts?</string>
@@ -164,7 +165,7 @@
     <string name="telegram_link_card_title">Telegram Link</string>
     <string name="telegram_url_label">URL</string>
     <string name="telegram_url_placeholder">https://t.me/addstickers/...</string>
-    <string name="import_from_telegram_button">Import from Telegram</string>
+    <string name="import_from_telegram_button">Import Pack</string>
     <string name="create_from_device_title">Create from Device</string>
     <string name="tag_photos">Photos</string>
     <string name="tag_gif">GIF</string>
@@ -206,4 +207,101 @@
     <string name="packs_empty_subtitle">Import a pack from Telegram or create one from your device in the Import tab.</string>
     <string name="action_go_to_import">Go to Import</string>
     <string name="backup_no_packs_subtitle">No packs to export</string>
+
+    <!-- v1.3.0 Milestone 1: Default Signature -->
+    <string name="settings_section_signature">STICKER SIGNATURE</string>
+    <string name="default_signature_title">Default Sticker Signature</string>
+    <string name="default_signature_fallback">TG2WA Stickers</string>
+    <string name="default_signature_dialog_title">Default Sticker Signature</string>
+    <string name="default_signature_dialog_hint">Automatically used as the publisher name when importing new packs or re-signing stickers. Leave empty to use &quot;TG2WA Stickers&quot;.</string>
+    <string name="default_signature_input_label">Publisher Name</string>
+
+    <!-- v1.3.0 Milestone 1: Import Tab Vault & Saved Packs -->
+    <string name="action_preview_pack">Preview &amp; Save</string>
+    <string name="whatsapp_vault_card_title">WhatsApp Vault</string>
+    <string name="whatsapp_vault_card_subtitle">Browse WhatsApp stickers, change signature, or export PNG/GIF/MP4</string>
+    <string name="whatsapp_vault_badge">Re-Sign &amp; Export</string>
+    <string name="saved_tg_packs_header">Saved Telegram Packs</string>
+    <string name="saved_tg_packs_clear">Clear</string>
+    <string name="saved_tg_pack_meta">%1$d stickers • @%2$s</string>
+    <string name="saved_tg_pack_remove_desc">Remove from saved history</string>
+
+    <!-- v1.3.0 Milestone 1: WhatsApp Vault Screen -->
+    <string name="vault_title">WhatsApp Vault</string>
+    <string name="vault_change_folder">Change Folder</string>
+    <string name="vault_folder_menu">Folder</string>
+    <string name="vault_open_business_folder">WhatsApp Business Folder</string>
+    <string name="vault_link_business_folder">Open Business Folder</string>
+    <string name="vault_pick_files">Pick .webp Files</string>
+    <string name="vault_link_folder">Link WhatsApp Folder</string>
+    <string name="vault_guide_title">Open Your WhatsApp Stickers Folder</string>
+    <string name="vault_guide_steps">1. Tap &quot;Link WhatsApp Folder&quot; and navigate to:\nAndroid/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers (or com.whatsapp.w4b for Business).\n\n2. If your device restricts Android/media folders, tap &quot;Pick .webp Files&quot; to select stickers directly from any file manager.</string>
+    <string name="vault_scanning">Scanning stickers…</string>
+    <string name="vault_empty_folder">No valid .webp stickers found in this selection.</string>
+    <string name="vault_no_signature">No signature</string>
+    <string name="vault_selected_count">%1$d selected</string>
+    <string name="vault_tap_to_select">Tap stickers to select</string>
+    <string name="vault_mixed_type_error">WhatsApp doesn\'t allow mixing static and animated stickers in the same pack.</string>
+    <string name="vault_min_3_helper">WhatsApp requires at least 3 stickers for a new pack — select more or add to an existing pack.</string>
+    <string name="vault_split_notice">%1$d stickers selected — will automatically split into %2$d WhatsApp packs (max 30 each).</string>
+    <string name="vault_action_resign_save">Re-Sign &amp; Save</string>
+    <string name="vault_action_export_media">Export Media</string>
+    <string name="vault_resign_sheet_title">Re-Sign Selected Stickers</string>
+    <string name="vault_mode_new_pack">Create New Pack</string>
+    <string name="vault_mode_existing_pack">Add to Existing Pack</string>
+    <string name="vault_delete_originals_toggle">Delete original files from WhatsApp folder after re-signing</string>
+    <string name="vault_delete_originals_note">Original files are only removed after your new pack is safely saved.</string>
+    <string name="vault_no_matching_packs">No compatible packs with free slots (max 30 stickers) found in My Packs.</string>
+    <string name="vault_existing_pack_slots">%1$d / 30 • %2$d free</string>
+    <string name="vault_resign_success">Created %1$d re-signed pack(s)!</string>
+    <string name="vault_append_success">Added %1$d sticker(s) to %2$s.</string>
+    <string name="vault_saf_delete_partial_warn">Saved re-signed pack, but some original files could not be deleted (read-only folder).</string>
+    <string name="vault_saf_read_error">Could not read the selected folder. Try picking .webp files directly.</string>
+    <string name="vault_quick_preview_resign">Re-Sign &amp; Add to WhatsApp</string>
+    <string name="vault_quick_preview_export">Save to Gallery (PNG / GIF / MP4)</string>
+    <string name="vault_quick_preview_multi_hint">Use Select to pick 3+ stickers for a new pack, or add this sticker to an existing pack.</string>
+
+    <!-- v1.3.0 Milestone 1: Telegram Pack Preview -->
+    <string name="tg_preview_title">Telegram Pack Preview</string>
+    <string name="tg_preview_loading">Loading Telegram pack…</string>
+    <string name="tg_preview_load_failed">Could not load Telegram pack.</string>
+    <string name="tg_preview_retry">Retry</string>
+    <string name="tg_preview_import_full">Import Full Pack</string>
+    <string name="tg_preview_selected_count">%1$d selected</string>
+    <string name="tg_preview_import_selected">Create Pack</string>
+
+    <!-- v1.3.0 Milestone 1: Re-Sign Pack in PackDetail -->
+    <string name="action_resign_pack">Re-Sign Pack</string>
+    <string name="resign_dialog_title">Re-Sign Sticker Pack</string>
+    <string name="resign_dialog_subtitle">Writes your custom signature into every sticker\'s EXIF metadata and prepares a clean WhatsApp pack.</string>
+    <string name="resign_replace_old_toggle">Replace &amp; delete old pack</string>
+    <string name="resign_all_parts_toggle">Apply to all parts in this pack (%1$d parts)</string>
+    <string name="resign_processing">Re-signing stickers…</string>
+    <string name="resign_pack_success">Re-signed %1$d pack(s) with your signature!</string>
+    <string name="resign_pack_failed">Failed to re-sign pack: %1$s</string>
+    <string name="resign_whatsapp_duplicate_tip">To remove the old version in WhatsApp: open WhatsApp sticker tray → My Stickers → tap the old pack → Delete.</string>
+
+    <!-- v1.3.0 Milestone 1: Media Export (PNG / GIF / MP4) -->
+    <string name="action_export_gallery">Export / Save to Gallery</string>
+    <string name="export_sheet_title">Export to Gallery</string>
+    <plurals name="export_sheet_subtitle_plural">
+        <item quantity="one">Choose export format for 1 sticker</item>
+        <item quantity="other">Choose export format for %d stickers</item>
+    </plurals>
+    <string name="export_sheet_subtitle">Choose an output format for %1$d selected sticker(s).</string>
+    <string name="export_format_png_title">PNG (Full Quality)</string>
+    <string name="export_format_png_desc">Lossless 512×512 image with transparency</string>
+    <string name="export_format_gif_title">GIF (Animated)</string>
+    <string name="export_format_gif_desc">Smooth looping transparent animated GIF</string>
+    <string name="export_format_mp4_title">MP4 (HD Video)</string>
+    <string name="export_format_mp4_desc">Compatible with Gallery, Status &amp; social apps</string>
+    <string name="export_dest_pictures">Saved to Pictures/TG2WA Stickers</string>
+    <string name="export_dest_movies">Saved to Movies/TG2WA Stickers</string>
+    <string name="export_in_progress">Exporting %1$d / %2$d…</string>
+    <string name="export_success_toast">Saved %1$d file(s) to %2$s</string>
+    <string name="export_partial_toast">Saved %1$d file(s) to %2$s (%3$d skipped)</string>
+    <string name="export_failed_toast">Export failed. Please try again.</string>
+    <string name="export_storage_permission_needed">Storage permission is required on Android 8–9 to save media to Gallery.</string>
+    <string name="action_select_for_export">Select</string>
+    <string name="action_done">Done</string>
 </resources>

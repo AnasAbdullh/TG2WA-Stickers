@@ -12,6 +12,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.SavedTelegramPackRecord
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.domain.converter.LocalMediaClassifier
 import com.tg2wa.stickers.domain.converter.LocalMediaInput
@@ -84,12 +85,32 @@ class PackConversionWorker(
                     workDataOf(KEY_ERROR to applicationContext.getString(R.string.worker_empty_pack))
                 )
             }
+            val isEmojiPack = rawInput.contains("addemoji", ignoreCase = true) ||
+                packDto.stickerType.equals("custom_emoji", ignoreCase = true)
+            val canonicalUrl = if (isEmojiPack) {
+                "https://t.me/addemoji/${packDto.name}"
+            } else {
+                "https://t.me/addstickers/${packDto.name}"
+            }
+            app.container.proxySettings.recordSavedTelegramPack(
+                SavedTelegramPackRecord(
+                    name = packDto.name,
+                    title = packDto.title.ifBlank { packDto.name },
+                    url = canonicalUrl,
+                    stickerCount = totalStickers,
+                    savedAt = System.currentTimeMillis(),
+                    isEmojiPack = isEmojiPack
+                )
+            )
+            val defaultPublisher = app.container.proxySettings.getEffectiveDefaultPublisher()
 
             val output = repository.importAndConvertPack(
                 packDto = packDto,
                 baseUrl = baseUrl,
                 tempDir = tempDir,
                 botToken = botToken,
+                publisher = defaultPublisher,
+                injectExifMetadata = true,
                 onDownloadProgress = { done, total ->
                     updateProgressThrottled(
                         force = done >= total,
@@ -201,6 +222,7 @@ class PackConversionWorker(
             }
 
             val totalFiles = inputs.size
+            val defaultPublisher = app.container.proxySettings.getEffectiveDefaultPublisher()
             CrashReportManager.recordDiagnostic("Worker start (mode=LOCAL, files=$totalFiles)")
             updateProgress(
                 notificationId = notificationId,
@@ -216,6 +238,8 @@ class PackConversionWorker(
                 sourceKey = sourceKey,
                 packTitle = packTitle,
                 localInputs = inputs,
+                publisher = defaultPublisher,
+                injectExifMetadata = true,
                 onConvertProgress = { done, total ->
                     updateProgressThrottled(
                         force = done >= total,

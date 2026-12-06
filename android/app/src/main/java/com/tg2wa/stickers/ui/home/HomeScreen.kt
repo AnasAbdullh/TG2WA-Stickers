@@ -6,19 +6,24 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -115,7 +120,7 @@ fun PackActionPill(
         } else {
             stringResource(R.string.action_add_short)
         }
-        PackActionMode.OPEN -> stringResource(R.string.action_open_short)
+        PackActionMode.OPEN -> stringResource(R.string.action_added_pill)
         PackActionMode.UPDATE -> stringResource(R.string.action_update_short)
     }
 
@@ -141,16 +146,23 @@ fun PackActionPill(
             }
         }
         PackActionMode.OPEN -> {
-            Button(
+            OutlinedButton(
                 onClick = onClick,
                 shape = RoundedCornerShape(50),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = oceanic.cyan,
-                    contentColor = oceanic.onAccent
+                border = BorderStroke(1.dp, oceanic.mint.copy(alpha = 0.42f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = oceanic.mint.copy(alpha = 0.14f),
+                    contentColor = oceanic.mint
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 modifier = modifier.height(32.dp)
             ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
@@ -189,6 +201,8 @@ fun HomeScreen(
     viewModel: HomeViewModel,
     onRequestNotificationPermission: () -> Unit,
     onOpenPackDetail: (String) -> Unit,
+    onOpenWhatsAppVault: () -> Unit,
+    onOpenTelegramPreview: (String) -> Unit,
     onOpenAdvancedSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -200,6 +214,8 @@ fun HomeScreen(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val defaultPublisherName by viewModel.defaultPublisherName.collectAsStateWithLifecycle()
+    val savedTelegramPacks by viewModel.savedTelegramPacks.collectAsStateWithLifecycle()
     val autoCrashReportingEnabled by viewModel.autoCrashReportingEnabled.collectAsStateWithLifecycle()
     val isSendingIssueReport by viewModel.isSendingIssueReport.collectAsStateWithLifecycle()
     val packs by viewModel.packs.collectAsStateWithLifecycle()
@@ -224,7 +240,7 @@ fun HomeScreen(
     }
 
     val localMediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
     ) { uris ->
         if (uris.isNotEmpty()) {
             onRequestNotificationPermission()
@@ -439,6 +455,7 @@ fun HomeScreen(
                         inputText = inputText,
                         conversionProgress = conversionProgress,
                         recentPackGroups = packGroups,
+                        savedTelegramPacks = savedTelegramPacks,
                         onInputChange = viewModel::onInputChanged,
                         onPasteClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -453,12 +470,24 @@ fun HomeScreen(
                             onRequestNotificationPermission()
                             viewModel.startImport()
                         },
+                        onPreviewInputClick = {
+                            val parsed = viewModel.parsePackNameOrShowError()
+                            if (parsed != null) {
+                                onOpenTelegramPreview(parsed)
+                            }
+                        },
                         onCancelConversion = viewModel::cancelActiveConversion,
                         onCreateFromDeviceClick = {
                             localMediaPickerLauncher.launch(
-                                arrayOf("image/*", "video/webm", "video/mp4")
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
+                        onOpenVaultClick = onOpenWhatsAppVault,
+                        onOpenSavedTelegramPack = { saved ->
+                            onOpenTelegramPreview(saved.name)
+                        },
+                        onRemoveSavedTelegramPack = viewModel::removeSavedTelegramPack,
+                        onClearSavedTelegramPacks = viewModel::clearSavedTelegramPacks,
                         onSeeAllPacksClick = { viewModel.selectTab(MainTab.PACKS) },
                         onGroupPrimaryAction = ::handlePrimaryAction,
                         onOpenGroupDetail = { group -> onOpenPackDetail(group.targetDetailPackId) },
@@ -488,6 +517,7 @@ fun HomeScreen(
                     SettingsTab(
                         inlineUpdateState = inlineUpdateState,
                         themeMode = themeMode,
+                        defaultPublisherName = defaultPublisherName,
                         autoCrashReportingEnabled = autoCrashReportingEnabled,
                         hasPacksToExport = packs.isNotEmpty(),
                         isBackupBusy = isBackupBusy,
@@ -496,6 +526,7 @@ fun HomeScreen(
                             viewModel.openAvailableUpdateDialog(release)
                         },
                         onThemeModeChange = { mode -> viewModel.setThemeMode(mode) },
+                        onDefaultPublisherChange = { name -> viewModel.setDefaultPublisherName(name) },
                         onExportBackupClick = {
                             val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                             exportBackupLauncher.launch("TG2WA-Backup-$dateStamp.zip")

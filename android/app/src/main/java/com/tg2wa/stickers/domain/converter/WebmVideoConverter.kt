@@ -26,7 +26,8 @@ class WebmVideoConverter(
     suspend fun convert(
         inputFile: File,
         outputFile: File,
-        forceVp9Decoder: Boolean
+        forceVp9Decoder: Boolean,
+        allowPassthrough: Boolean = true
     ): Result<File> =
         withContext(Dispatchers.Default) {
             runCatching {
@@ -35,7 +36,7 @@ class WebmVideoConverter(
                 }
                 outputFile.parentFile?.mkdirs()
 
-                if (WhatsAppValidationSpec.isValidAnimatedSticker(inputFile)) {
+                if (allowPassthrough && WhatsAppValidationSpec.isValidAnimatedSticker(inputFile)) {
                     inputFile.copyTo(outputFile, overwrite = true)
                     return@runCatching outputFile
                 }

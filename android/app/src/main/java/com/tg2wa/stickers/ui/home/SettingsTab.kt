@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
@@ -82,12 +83,14 @@ import com.tg2wa.stickers.update.LatestReleaseInfo
 fun SettingsTab(
     inlineUpdateState: InlineUpdateState,
     themeMode: ThemeMode,
+    defaultPublisherName: String,
     autoCrashReportingEnabled: Boolean,
     hasPacksToExport: Boolean,
     isBackupBusy: Boolean,
     onCheckForUpdates: () -> Unit,
     onOpenAvailableUpdate: (LatestReleaseInfo) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onDefaultPublisherChange: (String) -> Unit,
     onExportBackupClick: () -> Unit,
     onRestoreBackupClick: () -> Unit,
     onAutoCrashReportingChange: (Boolean) -> Unit,
@@ -97,6 +100,7 @@ fun SettingsTab(
 ) {
     val context = LocalContext.current
     val oceanic = MaterialTheme.oceanicColors
+    var showPublisherDialog by remember { mutableStateOf(false) }
     val appIconBitmap = remember(context.packageName) {
         runCatching {
             context.packageManager.getApplicationIcon(context.packageName)
@@ -246,6 +250,37 @@ fun SettingsTab(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            item(key = "section_signature") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel(stringResource(R.string.settings_section_signature))
+                    OceanicCard {
+                        SettingsRow(
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = oceanic.cyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            title = stringResource(R.string.default_signature_title),
+                            subtitle = defaultPublisherName.ifBlank {
+                                stringResource(R.string.default_signature_fallback)
+                            },
+                            onClick = { showPublisherDialog = true },
+                            trailing = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = oceanic.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -465,6 +500,47 @@ fun SettingsTab(
                 }
             }
         }
+    }
+
+    if (showPublisherDialog) {
+        var draftSignature by remember(defaultPublisherName) { mutableStateOf(defaultPublisherName) }
+        AlertDialog(
+            onDismissRequest = { showPublisherDialog = false },
+            containerColor = oceanic.surface,
+            title = { Text(stringResource(R.string.default_signature_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.default_signature_dialog_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = oceanic.textMuted
+                    )
+                    OutlinedTextField(
+                        value = draftSignature,
+                        onValueChange = { draftSignature = it.take(128) },
+                        label = { Text(stringResource(R.string.default_signature_input_label)) },
+                        placeholder = { Text(stringResource(R.string.default_signature_fallback)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDefaultPublisherChange(draftSignature)
+                        showPublisherDialog = false
+                    }
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPublisherDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 

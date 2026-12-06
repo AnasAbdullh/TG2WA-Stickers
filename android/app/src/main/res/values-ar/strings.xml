@@ -128,6 +128,7 @@
     <string name="pack_type_static">ثابتة</string>
     <string name="pack_type_mixed">مختلطة</string>
     <string name="pack_group_progress_added">%1$d/%2$d مضافة</string>
+    <string name="action_added_pill">مضافة</string>
     <string name="action_open_short">فتح</string>
     <string name="action_add_part_short">إضافة %1$d/%2$d</string>
     <string name="delete_group_dialog_title">حذف كل الأجزاء (%1$d)؟</string>
@@ -164,7 +165,7 @@
     <string name="telegram_link_card_title">رابط تيليجرام</string>
     <string name="telegram_url_label">الرابط</string>
     <string name="telegram_url_placeholder">https://t.me/addstickers/...</string>
-    <string name="import_from_telegram_button">استيراد من تيليجرام</string>
+    <string name="import_from_telegram_button">استيراد الحزمة</string>
     <string name="create_from_device_title">إنشاء من الجهاز</string>
     <string name="tag_photos">صور</string>
     <string name="tag_gif">GIF</string>
@@ -206,4 +207,105 @@
     <string name="packs_empty_subtitle">استورد حزمة من تيليجرام أو أنشئ حزمة من جهازك في تبويب الاستيراد.</string>
     <string name="action_go_to_import">الذهاب إلى الاستيراد</string>
     <string name="backup_no_packs_subtitle">لا توجد حزم للتصدير</string>
+
+    <!-- v1.3.0 Milestone 1: Default Signature -->
+    <string name="settings_section_signature">توقيع الملصقات</string>
+    <string name="default_signature_title">التوقيع الافتراضي للملصقات</string>
+    <string name="default_signature_fallback">TG2WA Stickers</string>
+    <string name="default_signature_dialog_title">التوقيع الافتراضي للملصقات</string>
+    <string name="default_signature_dialog_hint">يُستخدم تلقائياً كاسم الناشر عند استيراد حزم جديدة أو تغيير توقيع الملصقات. اتركه فارغاً لاستخدام &quot;TG2WA Stickers&quot;.</string>
+    <string name="default_signature_input_label">اسم الناشر</string>
+
+    <!-- v1.3.0 Milestone 1: Import Tab Vault & Saved Packs -->
+    <string name="action_preview_pack">معاينة وحفظ</string>
+    <string name="whatsapp_vault_card_title">ملصقات واتساب</string>
+    <string name="whatsapp_vault_card_subtitle">تصفح ملصقات واتساب أو غيّر التوقيع أو صدّر PNG/GIF/MP4</string>
+    <string name="whatsapp_vault_badge">تغيير التوقيع والتصدير</string>
+    <string name="saved_tg_packs_header">حزم تيليجرام المحفوظة</string>
+    <string name="saved_tg_packs_clear">مسح</string>
+    <string name="saved_tg_pack_meta">%1$d ملصقاً • @%2$s</string>
+    <string name="saved_tg_pack_remove_desc">إزالة من السجل المحفوظ</string>
+
+    <!-- v1.3.0 Milestone 1: WhatsApp Vault Screen -->
+    <string name="vault_title">خزنة واتساب</string>
+    <string name="vault_change_folder">تغيير المجلد</string>
+    <string name="vault_folder_menu">المجلد</string>
+    <string name="vault_open_business_folder">مجلد واتساب للأعمال</string>
+    <string name="vault_link_business_folder">فتح مجلد الأعمال</string>
+    <string name="vault_pick_files">اختيار ملفات .webp</string>
+    <string name="vault_link_folder">ربط مجلد واتساب</string>
+    <string name="vault_guide_title">افتح مجلد ملصقات واتساب</string>
+    <string name="vault_guide_steps">1. اضغط على &quot;ربط مجلد واتساب&quot; وانتقل إلى:\nAndroid/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers (أو com.whatsapp.w4b للأعمال).\n\n2. إذا كان جهازك يقيّد الوصول لمجلد Android/media، اضغط &quot;اختيار ملفات .webp&quot; لتحديد الملصقات مباشرة.</string>
+    <string name="vault_scanning">جارٍ فحص الملصقات…</string>
+    <string name="vault_empty_folder">لم يتم العثور على ملصقات .webp صالحة في هذا الاختيار.</string>
+    <string name="vault_no_signature">بدون توقيع</string>
+    <string name="vault_selected_count">تم تحديد %1$d</string>
+    <string name="vault_tap_to_select">اضغط على الملصقات لتحديدها</string>
+    <string name="vault_mixed_type_error">لا يسمح واتساب بخلط الملصقات الثابتة والمتحركة في نفس الحزمة.</string>
+    <string name="vault_min_3_helper">يتطلب واتساب 3 ملصقات على الأقل للحزمة الجديدة — اختر المزيد أو أضف إلى حزمة حالية.</string>
+    <string name="vault_split_notice">تم تحديد %1$d ملصقاً — سيتم تقسيمها تلقائياً إلى %2$d حزم واتساب (بحد أقصى 30 لكل حزمة).</string>
+    <string name="vault_action_resign_save">تغيير التوقيع والحفظ</string>
+    <string name="vault_action_export_media">تصدير وسائط</string>
+    <string name="vault_resign_sheet_title">تغيير توقيع الملصقات المحددة</string>
+    <string name="vault_mode_new_pack">إنشاء حزمة جديدة</string>
+    <string name="vault_mode_existing_pack">إضافة إلى حزمة حالية</string>
+    <string name="vault_delete_originals_toggle">حذف الملفات الأصلية من مجلد واتساب بعد تغيير التوقيع</string>
+    <string name="vault_delete_originals_note">يتم حذف الملفات الأصلية فقط بعد حفظ الحزمة الجديدة بنجاح.</string>
+    <string name="vault_no_matching_packs">لا توجد حزم متوافقة بها مساحة متاحة (الحد الأقصى 30 ملصقاً) في حزمي.</string>
+    <string name="vault_existing_pack_slots">%1$d / 30 • متاح %2$d</string>
+    <string name="vault_resign_success">تم إنشاء %1$d حزمة بتوقيعك الجديد!</string>
+    <string name="vault_append_success">تمت إضافة %1$d ملصقاً إلى %2$s.</string>
+    <string name="vault_saf_delete_partial_warn">تم حفظ الحزمة بتوقيعها الجديد، لكن تعذّر حذف بعض الملفات الأصلية (مجلد للقراءة فقط).</string>
+    <string name="vault_saf_read_error">تعذّرت قراءة المجلد المحدد. جرّب اختيار ملفات .webp مباشرة.</string>
+    <string name="vault_quick_preview_resign">تغيير التوقيع والإضافة لواتساب</string>
+    <string name="vault_quick_preview_export">حفظ في المعرض (PNG / GIF / MP4)</string>
+    <string name="vault_quick_preview_multi_hint">استخدم «تحديد» لاختيار 3 ملصقات فأكثر لحزمة جديدة، أو أضف هذا الملصق لحزمة حالية.</string>
+
+    <!-- v1.3.0 Milestone 1: Telegram Pack Preview -->
+    <string name="tg_preview_title">معاينة حزمة تيليجرام</string>
+    <string name="tg_preview_loading">جارٍ تحميل حزمة تيليجرام…</string>
+    <string name="tg_preview_load_failed">تعذّر تحميل حزمة تيليجرام.</string>
+    <string name="tg_preview_retry">إعادة المحاولة</string>
+    <string name="tg_preview_import_full">استيراد الحزمة كاملة</string>
+    <string name="tg_preview_selected_count">تم تحديد %1$d</string>
+    <string name="tg_preview_import_selected">إنشاء حزمة</string>
+
+    <!-- v1.3.0 Milestone 1: Re-Sign Pack in PackDetail -->
+    <string name="action_resign_pack">تغيير التوقيع</string>
+    <string name="resign_dialog_title">تغيير توقيع حزمة الملصقات</string>
+    <string name="resign_dialog_subtitle">يكتب توقيعك المخصص داخل بيانات EXIF لكل ملصق ويُنشئ حزمة واتساب نظيفة.</string>
+    <string name="resign_replace_old_toggle">استبدال وحذف الحزمة القديمة</string>
+    <string name="resign_all_parts_toggle">تطبيق على جميع أجزاء هذه الحزمة (%1$d أجزاء)</string>
+    <string name="resign_processing">جارٍ تغيير توقيع الملصقات…</string>
+    <string name="resign_pack_success">تم تغيير توقيع %1$d حزمة بنجاح!</string>
+    <string name="resign_pack_failed">فشل تغيير توقيع الحزمة: %1$s</string>
+    <string name="resign_whatsapp_duplicate_tip">لإزالة النسخة القديمة من واتساب: افتح ملصقات واتساب ← ملصقاتي ← اضغط الحزمة القديمة ← حذف.</string>
+
+    <!-- v1.3.0 Milestone 1: Media Export (PNG / GIF / MP4) -->
+    <string name="action_export_gallery">تصدير / حفظ في المعرض</string>
+    <string name="export_sheet_title">تصدير إلى المعرض</string>
+    <plurals name="export_sheet_subtitle_plural">
+        <item quantity="zero">اختر صيغة التصدير لـ %d ملصق</item>
+        <item quantity="one">اختر صيغة التصدير لملصق واحد</item>
+        <item quantity="two">اختر صيغة التصدير لملصقين</item>
+        <item quantity="few">اختر صيغة التصدير لـ %d ملصقات</item>
+        <item quantity="many">اختر صيغة التصدير لـ %d ملصقاً</item>
+        <item quantity="other">اختر صيغة التصدير لـ %d ملصق</item>
+    </plurals>
+    <string name="export_sheet_subtitle">اختر صيغة التصدير لـ %1$d ملصقاً محدداً.</string>
+    <string name="export_format_png_title">PNG (جودة كاملة)</string>
+    <string name="export_format_png_desc">صورة 512×512 بدون فقدان جودة مع خلفية شفافة</string>
+    <string name="export_format_gif_title">GIF (صورة متحركة)</string>
+    <string name="export_format_gif_desc">صورة GIF متحركة وشفافة بسلاسة</string>
+    <string name="export_format_mp4_title">MP4 (فيديو عالي الدقة)</string>
+    <string name="export_format_mp4_desc">متوافق مع المعرض وحالات واتساب وتطبيقات التواصل</string>
+    <string name="export_dest_pictures">يُحفظ في Pictures/TG2WA Stickers</string>
+    <string name="export_dest_movies">يُحفظ في Movies/TG2WA Stickers</string>
+    <string name="export_in_progress">جارٍ التصدير %1$d / %2$d…</string>
+    <string name="export_success_toast">تم حفظ %1$d ملف في %2$s</string>
+    <string name="export_partial_toast">تم حفظ %1$d ملف في %2$s (تم تخطي %3$d)</string>
+    <string name="export_failed_toast">فشل التصدير. يرجى المحاولة مرة أخرى.</string>
+    <string name="export_storage_permission_needed">يلزم إذن التخزين على أندرويد 8–9 لحفظ الوسائط في المعرض.</string>
+    <string name="action_select_for_export">تحديد</string>
+    <string name="action_done">تم</string>
 </resources>

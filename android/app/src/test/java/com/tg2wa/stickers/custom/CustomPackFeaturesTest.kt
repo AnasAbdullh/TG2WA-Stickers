@@ -43,6 +43,8 @@ import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
+import com.tg2wa.stickers.domain.vault.VaultStickerScanner
+import com.tg2wa.stickers.ui.vault.VaultSelectionState
 import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
 import com.tg2wa.stickers.ui.detail.SequentialNextStep
 import com.tg2wa.stickers.ui.home.HomeViewModel
@@ -908,6 +910,116 @@ class CustomPackFeaturesTest {
             val outSticker = File(bundle.stagedDir, "$idx.webp")
             assertEquals(10_000L + idx * 1_000L, outSticker.length())
         }
+    }
+
+    @Test
+    fun `no-op updatePackMetadata and setSelectedStickers do not flip hasPendingChanges`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = StickerPackRepository(
+            context = context,
+            dao = db.stickerPackDao(),
+            apiClient = ProxyApiClient(),
+            conversionEngine = createEngine(tempFolder.newFolder("stickers_noop"))
+        )
+        val pack = StickerPackEntity(
+            identifier = "noop_pack",
+            name = "Clean Pack",
+            publisher = "TG2WA Stickers",
+            trayImageFile = "tray.png",
+            animatedStickerPack = false,
+            sourceTelegramName = "noop_pack",
+            hasPendingChanges = false
+        )
+        val stickers = (0..3).map {
+            StickerEntity(
+                packIdentifier = "noop_pack",
+                imageFileName = "$it.webp",
+                emojis = "😀",
+                isSelected = true
+            )
+        }
+        db.stickerPackDao().insertPackWithStickers(pack, stickers)
+
+        val before = repo.observeAllPacks().first { it.isNotEmpty() }.single()
+        val currentSelectedIds = before.stickers.filter { it.isSelected }.map { it.id }.toSet()
+
+        // Calling metadata update with unchanged title and publisher should be a no-op
+        repo.updatePackMetadata("noop_pack", "Clean Pack", "TG2WA Stickers")
+        // Calling sticker selection update with identical IDs should also be a no-op
+        repo.setSelectedStickers("noop_pack", currentSelectedIds)
+
+        val afterNoOp = repo.observeAllPacks().first { it.isNotEmpty() }.single()
+        assertFalse(afterNoOp.hasPendingChanges)
+        assertEquals("1", afterNoOp.imageDataVersion)
+
+        // Changing selection flips hasPendingChanges to true and bumps version
+        repo.setSelectedStickers("noop_pack", currentSelectedIds.drop(1).toSet())
+        val afterRealChange = repo.observeAllPacks().first { it.single().hasPendingChanges }.single()
+        assertTrue(afterRealChange.hasPendingChanges)
+        assertEquals("2", afterRealChange.imageDataVersion)
+
+        db.close()
+    }
+
+    @Test
+    fun `VaultStickerScanner normalizes EXIF signatures and resolves WhatsApp folder paths`() {
+        assertEquals(null, VaultStickerScanner.sanitizeSignatureLabel(null))
+        assertEquals(null, VaultStickerScanner.sanitizeSignatureLabel("   \n\t\r  "))
+        assertEquals(
+            "Anas Stickers",
+            VaultStickerScanner.sanitizeSignatureLabel("\n\n  Anas   \t Stickers \r\n")
+        )
+        assertEquals(
+            "primary:Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Stickers",
+            VaultStickerScanner.buildWhatsAppStickersDocumentPath(isBusiness = false)
+        )
+        assertEquals(
+            "primary:Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Stickers",
+            VaultStickerScanner.buildWhatsAppStickersDocumentPath(isBusiness = true)
+        )
+    }
+
+    @Test
+    fun `VaultSelectionState transitions atomically across Select, Done, and single-action preview`() {
+        val initial = VaultSelectionState()
+        assertFalse(initial.isSelectionMode)
+        assertTrue(initial.selectedIds.isEmpty())
+        assertEquals(null, initial.singleActionItemId)
+
+        // Single-item Quick Preview action never flips isSelectionMode or selectedIds
+        val quickPreview = initial.startSingleAction("sticker_1")
+        assertFalse(quickPreview.isSelectionMode)
+        assertTrue(quickPreview.selectedIds.isEmpty())
+        assertEquals("sticker_1", quickPreview.singleActionItemId)
+
+        // Dismissing Quick Preview sheet clears singleActionItemId cleanly
+        val dismissed = quickPreview.clearSingleAction()
+        assertFalse(dismissed.isSelectionMode)
+        assertEquals(null, dismissed.singleActionItemId)
+
+        // Entering Select mode from top bar immediately enables selection mode with 0 selected
+        val enteredEmpty = dismissed.enterSelectionMode()
+        assertTrue(enteredEmpty.isSelectionMode)
+        assertTrue(enteredEmpty.selectedIds.isEmpty())
+        assertEquals(null, enteredEmpty.singleActionItemId)
+
+        // Long-pressing a sticker enters selection mode and selects it atomically
+        val longPressed = initial.enterSelectionMode(initialItemId = "sticker_2")
+        assertTrue(longPressed.isSelectionMode)
+        assertEquals(setOf("sticker_2"), longPressed.selectedIds)
+
+        // Clearing selection keeps selection mode active, while Done exits completely
+        val cleared = longPressed.clearSelectionOnly()
+        assertTrue(cleared.isSelectionMode)
+        assertTrue(cleared.selectedIds.isEmpty())
+
+        val exited = longPressed.exitSelectionMode()
+        assertFalse(exited.isSelectionMode)
+        assertTrue(exited.selectedIds.isEmpty())
+        assertEquals(null, exited.singleActionItemId)
     }
 
     private fun createEngine(root: File): ConversionEngine {

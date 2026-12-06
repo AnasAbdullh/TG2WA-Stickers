@@ -20,6 +20,19 @@ class StaticWebpConverter(
 ) : StickerConverter {
 
     override suspend fun convert(inputFile: File, outputFile: File): Result<File> =
+        convert(
+            inputFile = inputFile,
+            outputFile = outputFile,
+            maxOutputBytes = WhatsAppValidationSpec.STATIC_SAFETY_MAX_BYTES,
+            allowPassthrough = true
+        )
+
+    suspend fun convert(
+        inputFile: File,
+        outputFile: File,
+        maxOutputBytes: Long = WhatsAppValidationSpec.STATIC_SAFETY_MAX_BYTES,
+        allowPassthrough: Boolean = true
+    ): Result<File> =
         withContext(Dispatchers.Default) {
             runCatching {
                 if (!inputFile.exists() || inputFile.length() == 0L) {
@@ -27,7 +40,7 @@ class StaticWebpConverter(
                 }
                 outputFile.parentFile?.mkdirs()
 
-                if (WhatsAppValidationSpec.isValidStaticSticker(inputFile)) {
+                if (allowPassthrough && WhatsAppValidationSpec.isValidStaticSticker(inputFile)) {
                     inputFile.copyTo(outputFile, overwrite = true)
                     return@runCatching outputFile
                 }
@@ -54,7 +67,7 @@ class StaticWebpConverter(
                         outputFile.outputStream().use { out ->
                             canvasBitmap.compress(format, quality, out)
                         }
-                        if (outputFile.length() in 1..WhatsAppValidationSpec.STATIC_SAFETY_MAX_BYTES &&
+                        if (outputFile.length() in 1..maxOutputBytes &&
                             WhatsAppValidationSpec.isValidStaticSticker(outputFile)
                         ) {
                             encodedOk = true
@@ -62,7 +75,7 @@ class StaticWebpConverter(
                         }
                     }
 
-                    if (!encodedOk && !WhatsAppValidationSpec.isValidStaticSticker(outputFile)) {
+                    if (!encodedOk && !(outputFile.length() in 1..maxOutputBytes && WhatsAppValidationSpec.isValidStaticSticker(outputFile))) {
                         val fallbackPng = File(
                             tempRootDir?.apply { mkdirs() } ?: outputFile.parentFile!!,
                             "static_fb_${UUID.randomUUID()}.png"
@@ -79,13 +92,15 @@ class StaticWebpConverter(
                                     outputFile.absolutePath
                                 )
                             )
-                            encodedOk = fbRes.isSuccess && WhatsAppValidationSpec.isValidStaticSticker(outputFile)
+                            encodedOk = fbRes.isSuccess &&
+                                outputFile.length() in 1..maxOutputBytes &&
+                                WhatsAppValidationSpec.isValidStaticSticker(outputFile)
                         } finally {
                             fallbackPng.delete()
                         }
                     }
 
-                    if (!encodedOk && !WhatsAppValidationSpec.isValidStaticSticker(outputFile)) {
+                    if (!encodedOk && !(outputFile.length() in 1..maxOutputBytes && WhatsAppValidationSpec.isValidStaticSticker(outputFile))) {
                         outputFile.delete()
                         error("Static sticker failed WhatsApp validation or exceeded 100 KB limit.")
                     }

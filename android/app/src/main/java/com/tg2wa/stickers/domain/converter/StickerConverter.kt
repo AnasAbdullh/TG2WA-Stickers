@@ -28,6 +28,10 @@ object WhatsAppValidationSpec {
 
     fun isValidAnimatedSticker(file: File): Boolean = validateAnimatedSticker(file) == null
 
+    fun isValidStaticStickerPostExif(file: File): Boolean = validateStaticStickerPostExif(file) == null
+
+    fun isValidAnimatedStickerPostExif(file: File): Boolean = validateAnimatedStickerPostExif(file) == null
+
     fun isValidTrayIcon(file: File): Boolean = validateTrayIcon(file) == null
 
     fun validateStaticSticker(file: File): String? {
@@ -42,10 +46,18 @@ object WhatsAppValidationSpec {
         return null
     }
 
-    fun validateAnimatedSticker(file: File): String? {
+    fun validateStaticStickerPostExif(file: File): String? = validateStaticSticker(file)
+
+    fun validateAnimatedSticker(file: File): String? =
+        validateAnimatedStickerWithLimit(file, ANIMATED_SAFETY_MAX_BYTES)
+
+    fun validateAnimatedStickerPostExif(file: File): String? =
+        validateAnimatedStickerWithLimit(file, ANIMATED_HARD_MAX_BYTES)
+
+    private fun validateAnimatedStickerWithLimit(file: File, maxBytes: Long): String? {
         if (!file.exists()) return "file does not exist"
         val size = file.length()
-        if (size !in 1..ANIMATED_SAFETY_MAX_BYTES) return "size=$size exceeds $ANIMATED_SAFETY_MAX_BYTES"
+        if (size !in 1..maxBytes) return "size=$size exceeds $maxBytes"
         val info = WebpInspector.inspectWebp(file) ?: return "invalid RIFF/WEBP header"
         if (info.width != STICKER_DIMENSION || info.height != STICKER_DIMENSION) {
             return "dimensions=${info.width}x${info.height} != ${STICKER_DIMENSION}x$STICKER_DIMENSION"

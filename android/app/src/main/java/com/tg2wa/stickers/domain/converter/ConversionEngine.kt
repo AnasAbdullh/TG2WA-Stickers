@@ -5,6 +5,9 @@ import com.tg2wa.stickers.data.local.StickerPackEntity
 import com.tg2wa.stickers.data.remote.DownloadedSticker
 import com.tg2wa.stickers.data.remote.StreamedDownloadItem
 import com.tg2wa.stickers.domain.model.StickerFormat
+import com.tg2wa.stickers.domain.metadata.StickerMetadata
+import com.tg2wa.stickers.domain.metadata.StickerResignProcessor
+import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.PackSplitter
 import com.tg2wa.stickers.domain.splitter.SplitCandidate
 import com.tg2wa.stickers.domain.splitter.SplitRejectionReason
@@ -57,7 +60,8 @@ class ConversionEngine(
     private val permanentStickersRoot: File,
     private val conversionConcurrency: Int = defaultConversionConcurrency(),
     private val staticConcurrency: Int = defaultStaticConcurrency(),
-    private val animatedConcurrency: Int = minOf(3, maxOf(2, conversionConcurrency))
+    private val animatedConcurrency: Int = minOf(3, maxOf(2, conversionConcurrency)),
+    private val resignProcessor: StickerResignProcessor? = null
 ) {
 
     suspend fun convertAndPackage(
@@ -66,6 +70,7 @@ class ConversionEngine(
         downloadedStickers: List<DownloadedSticker>,
         downloadedFailedCount: Int = 0,
         publisher: String = DEFAULT_PUBLISHER,
+        injectExifMetadata: Boolean = false,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
     ): ConversionOutput = withContext(Dispatchers.Default) {
@@ -127,6 +132,7 @@ class ConversionEngine(
                 validItems = validItems,
                 skippedCount = skippedCount,
                 publisher = publisher,
+                injectExifMetadata = injectExifMetadata,
                 stagingRoot = stagingRoot,
                 rawStagingDir = rawStagingDir,
                 packsStagingDir = packsStagingDir
@@ -147,6 +153,7 @@ class ConversionEngine(
         promoteMinorStaticUpfront: Boolean,
         incomingChannel: ReceiveChannel<StreamedDownloadItem>,
         publisher: String = DEFAULT_PUBLISHER,
+        injectExifMetadata: Boolean = false,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
     ): ConversionOutput = withContext(Dispatchers.Default) {
@@ -215,6 +222,7 @@ class ConversionEngine(
                 validItems = validItems,
                 skippedCount = skippedCount,
                 publisher = publisher,
+                injectExifMetadata = injectExifMetadata,
                 stagingRoot = stagingRoot,
                 rawStagingDir = rawStagingDir,
                 packsStagingDir = packsStagingDir
@@ -292,6 +300,7 @@ class ConversionEngine(
         packTitle: String,
         localInputs: List<LocalMediaInput>,
         publisher: String = DEFAULT_PUBLISHER,
+        injectExifMetadata: Boolean = false,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
     ): ConversionOutput = withContext(Dispatchers.Default) {
@@ -382,6 +391,7 @@ class ConversionEngine(
                 validItems = validItems,
                 skippedCount = skippedCount,
                 publisher = publisher,
+                injectExifMetadata = injectExifMetadata,
                 stagingRoot = stagingRoot,
                 rawStagingDir = rawStagingDir,
                 packsStagingDir = packsStagingDir
@@ -411,6 +421,7 @@ class ConversionEngine(
         validItems: List<ConvertedStickerItem>,
         skippedCount: Int,
         publisher: String,
+        injectExifMetadata: Boolean,
         stagingRoot: File,
         rawStagingDir: File,
         packsStagingDir: File
@@ -440,12 +451,27 @@ class ConversionEngine(
 
         val safePublisher = publisher.trim().ifEmpty { DEFAULT_PUBLISHER }.take(PackSplitter.MAX_IDENTIFIER_LENGTH)
         val createdBundles = mutableListOf<ConvertedPackBundle>()
+        val activeResignProcessor = if (injectExifMetadata) {
+            resignProcessor ?: StickerResignProcessor(
+                staticWebpConverter = staticWebpConverter,
+                webmVideoConverter = webmVideoConverter,
+                tempRootDir = rawStagingDir
+            )
+        } else {
+            null
+        }
 
-        for (chunk in splitResult.chunks) {
+        val totalChunks = splitResult.chunks.size
+        splitResult.chunks.forEachIndexed { chunkIndex, chunk ->
             kotlin.coroutines.coroutineContext.ensureActive()
             val packStageDir = File(packsStagingDir, chunk.identifier).apply { mkdirs() }
             val stickerEntities = mutableListOf<StickerEntity>()
             var firstStickerFile: File? = null
+            val exportPackName = PackGroupHelper.formatExportPackName(
+                chunk.name,
+                chunkIndex + 1,
+                totalChunks
+            )
 
             chunk.items.forEachIndexed { outIndex, candidate ->
                 val convertedItem = candidate.payload
@@ -454,6 +480,27 @@ class ConversionEngine(
                 if (!convertedItem.convertedFile.renameTo(targetFile)) {
                     convertedItem.convertedFile.copyTo(targetFile, overwrite = true)
                     convertedItem.convertedFile.delete()
+                }
+                if (activeResignProcessor != null) {
+                    val signedTemp = File(packStageDir, "${outName}.signed")
+                    val signedRes = activeResignProcessor.writeMetadataWithGuard(
+                        sourceFile = targetFile,
+                        outputFile = signedTemp,
+                        meta = StickerMetadata(
+                            packName = exportPackName,
+                            publisher = safePublisher,
+                            packId = chunk.identifier
+                        ),
+                        isAnimated = chunk.animatedStickerPack
+                    )
+                    if (signedRes.isSuccess && signedTemp.exists() && signedTemp.length() > 0L) {
+                        if (!signedTemp.renameTo(targetFile)) {
+                            signedTemp.copyTo(targetFile, overwrite = true)
+                            signedTemp.delete()
+                        }
+                    } else {
+                        signedTemp.delete()
+                    }
                 }
                 if (firstStickerFile == null) {
                     firstStickerFile = targetFile

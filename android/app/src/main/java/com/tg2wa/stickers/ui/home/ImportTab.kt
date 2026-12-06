@@ -23,7 +23,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -59,11 +64,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import coil3.compose.AsyncImage
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.SavedTelegramPackRecord
 import com.tg2wa.stickers.domain.model.ConversionProgress
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
 import com.tg2wa.stickers.ui.theme.oceanicColors
 import java.io.File
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,11 +79,17 @@ fun ImportTab(
     inputText: String,
     conversionProgress: ConversionProgress,
     recentPackGroups: List<PackGroupUiModel>,
+    savedTelegramPacks: List<SavedTelegramPackRecord>,
     onInputChange: (String) -> Unit,
     onPasteClick: () -> Unit,
     onImportClick: () -> Unit,
+    onPreviewInputClick: () -> Unit,
     onCancelConversion: () -> Unit,
     onCreateFromDeviceClick: () -> Unit,
+    onOpenVaultClick: () -> Unit,
+    onOpenSavedTelegramPack: (SavedTelegramPackRecord) -> Unit,
+    onRemoveSavedTelegramPack: (String) -> Unit,
+    onClearSavedTelegramPacks: () -> Unit,
     onSeeAllPacksClick: () -> Unit,
     onGroupPrimaryAction: (PackGroupUiModel) -> Unit,
     onOpenGroupDetail: (PackGroupUiModel) -> Unit,
@@ -144,12 +158,65 @@ fun ImportTab(
                     onInputChange = onInputChange,
                     onPasteClick = onPasteClick,
                     onImportClick = onImportClick,
+                    onPreviewClick = onPreviewInputClick,
                     onCancelConversion = onCancelConversion
                 )
             }
 
             item(key = "create_from_device_card") {
                 CreateFromDeviceCard(onClick = onCreateFromDeviceClick)
+            }
+
+            item(key = "whatsapp_vault_card") {
+                WhatsAppVaultEntryCard(onClick = onOpenVaultClick)
+            }
+
+            if (savedTelegramPacks.isNotEmpty()) {
+                item(key = "saved_tg_packs_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = oceanic.cyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.saved_tg_packs_header),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = oceanic.textPrimary
+                            )
+                        }
+                        TextButton(
+                            onClick = onClearSavedTelegramPacks,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.saved_tg_packs_clear),
+                                color = oceanic.textMuted,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                }
+
+                items(savedTelegramPacks.take(6), key = { "saved_tg_${it.name}" }) { saved ->
+                    SavedTelegramPackRow(
+                        record = saved,
+                        onOpenClick = { onOpenSavedTelegramPack(saved) },
+                        onDeleteClick = { onRemoveSavedTelegramPack(saved.name) }
+                    )
+                }
             }
 
             if (recentPackGroups.isNotEmpty()) {
@@ -222,6 +289,7 @@ private fun TelegramLinkCard(
     onInputChange: (String) -> Unit,
     onPasteClick: () -> Unit,
     onImportClick: () -> Unit,
+    onPreviewClick: () -> Unit,
     onCancelConversion: () -> Unit
 ) {
     val oceanic = MaterialTheme.oceanicColors
@@ -289,31 +357,64 @@ private fun TelegramLinkCard(
             )
 
             val gradientBrush = Brush.horizontalGradient(listOf(oceanic.cyan, oceanic.mint))
-            Button(
-                onClick = onImportClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.Transparent,
-                    contentColor = oceanic.onAccent
-                ),
-                contentPadding = PaddingValues(0.dp),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(gradientBrush)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.import_from_telegram_button),
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
+                Button(
+                    onClick = onImportClick,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = oceanic.onAccent
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(gradientBrush)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(R.string.import_from_telegram_button),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onPreviewClick,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, oceanic.cyan),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.height(46.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Visibility,
+                        contentDescription = stringResource(R.string.action_preview_pack),
+                        tint = oceanic.cyan,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(R.string.action_preview_pack),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = oceanic.cyan,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             if (conversionProgress.isRunning) {
@@ -457,6 +558,140 @@ private fun MediaTagPill(label: String) {
             color = oceanic.textMuted,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
         )
+    }
+}
+
+@Composable
+private fun WhatsAppVaultEntryCard(onClick: () -> Unit) {
+    val oceanic = MaterialTheme.oceanicColors
+
+    OceanicCard(onClick = onClick) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = oceanic.surfaceInset,
+                border = BorderStroke(1.dp, oceanic.border),
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.FolderSpecial,
+                        contentDescription = null,
+                        tint = oceanic.mint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.whatsapp_vault_card_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = oceanic.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = oceanic.mint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, oceanic.mint.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = stringResource(R.string.whatsapp_vault_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = oceanic.mint,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.whatsapp_vault_card_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = oceanic.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = oceanic.textMuted,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SavedTelegramPackRow(
+    record: SavedTelegramPackRecord,
+    onOpenClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    val oceanic = MaterialTheme.oceanicColors
+    val dateText = DateFormat.getDateInstance(DateFormat.SHORT).format(Date(record.savedAt))
+
+    OceanicCard(onClick = onOpenClick) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = record.title.ifBlank { record.name },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = oceanic.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${stringResource(R.string.saved_tg_pack_meta, record.stickerCount, record.name)} • $dateText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = oceanic.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = stringResource(R.string.saved_tg_pack_remove_desc),
+                    tint = oceanic.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = oceanic.cyan,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
