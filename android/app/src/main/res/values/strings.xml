@@ -337,4 +337,18 @@
     <string name="export_storage_permission_needed">Storage permission is required on Android 8–9 to save media to Gallery.</string>
     <string name="action_select_for_export">Select</string>
     <string name="action_done">Done</string>
+    <string name="tg_preview_still_downloading">Stickers are still downloading. Please wait a moment.</string>
+    <string name="tg_preview_download_failed">Sticker downloads failed. Check your connection and try again.</string>
+
+    <!-- v1.4.0: Multi-pack concurrent imports, duplicate guard & strict validation -->
+    <string name="invalid_pack_link_inline">Please enter a valid Telegram sticker pack link (e.g., t.me/addstickers/...).</string>
+    <string name="import_already_in_progress">This pack is already importing.</string>
+    <string name="existing_pack_dialog_title">Pack Already Imported</string>
+    <string name="existing_pack_dialog_message">&quot;%1$s&quot; is already in My Packs. Would you like to open it or re-import it from Telegram?</string>
+    <string name="action_open_existing">Open Existing</string>
+    <string name="action_reimport_anyway">Re-import Anyway</string>
+    <string name="local_media_chooser_title">Select images or videos</string>
+    <string name="local_media_limit_reached">Selected the first %1$d files (maximum per import).</string>
+    <string name="active_imports_count">Active imports (%1$d)</string>
+    <string name="error_no_internet">No internet connection. Please check your Wi-Fi or mobile data and try again.</string>
 </resources>

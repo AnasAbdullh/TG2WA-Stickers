@@ -259,16 +259,20 @@ class AppContainer(context: Context) {
     )
 
     private val ffmpegRunner = FFmpegKitRunner()
+    private val workerFfmpegRunner = FFmpegKitRunner(
+        onSessionStarted = com.tg2wa.stickers.domain.converter.ConversionSemaphore::onSessionStarted,
+        onSessionFinished = com.tg2wa.stickers.domain.converter.ConversionSemaphore::onSessionFinished
+    )
     private val permanentStickersDir: File = File(appContext.filesDir, "stickers").apply { mkdirs() }
     private val tempFramesDir: File = File(appContext.cacheDir, "converter_tmp").apply { mkdirs() }
-    private val staticWebpConverter = StaticWebpConverter(ffmpegRunner, tempFramesDir)
-    private val webmVideoConverter = WebmVideoConverter(ffmpegRunner, tempFramesDir)
-    private val tgsVectorConverter = TgsVectorConverter(tempFramesDir, ffmpegRunner)
-    private val trayIconGenerator = TrayIconGenerator(tempFramesDir, ffmpegRunner)
+    private val staticWebpConverter = StaticWebpConverter(workerFfmpegRunner, tempFramesDir)
+    private val webmVideoConverter = WebmVideoConverter(workerFfmpegRunner, tempFramesDir)
+    private val tgsVectorConverter = TgsVectorConverter(tempFramesDir, workerFfmpegRunner)
+    private val trayIconGenerator = TrayIconGenerator(tempFramesDir, workerFfmpegRunner)
 
     val resignProcessor: StickerResignProcessor = StickerResignProcessor(
-        staticWebpConverter = staticWebpConverter,
-        webmVideoConverter = webmVideoConverter,
+        staticWebpConverter = StaticWebpConverter(ffmpegRunner, tempFramesDir),
+        webmVideoConverter = WebmVideoConverter(ffmpegRunner, tempFramesDir),
         ffmpegRunner = ffmpegRunner,
         tempRootDir = tempFramesDir
     )

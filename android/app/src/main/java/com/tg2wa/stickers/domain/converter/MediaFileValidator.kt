@@ -55,6 +55,48 @@ object MediaFileValidator {
         return false
     }
 
+    /**
+     * Checks GZIP magic bytes (1F 8B) used by Telegram `.tgs` animated vector stickers.
+     */
+    fun isValidTgsBytes(header: ByteArray, length: Int = header.size): Boolean {
+        val n = length.coerceAtMost(header.size)
+        return n >= 2 &&
+            (header[0].toInt() and 0xFF) == 0x1F &&
+            (header[1].toInt() and 0xFF) == 0x8B
+    }
+
+    /**
+     * Checks EBML magic bytes (1A 45 DF A3) used by Telegram `.webm` video stickers.
+     */
+    fun isValidWebmBytes(header: ByteArray, length: Int = header.size): Boolean {
+        val n = length.coerceAtMost(header.size)
+        return n >= 4 &&
+            (header[0].toInt() and 0xFF) == 0x1A &&
+            (header[1].toInt() and 0xFF) == 0x45 &&
+            (header[2].toInt() and 0xFF) == 0xDF &&
+            (header[3].toInt() and 0xFF) == 0xA3
+    }
+
+    /**
+     * Accepts any valid image/sticker header (WebP, PNG, JPEG, GIF) as well as Telegram `.tgs`
+     * (GZIP `1F 8B`) and `.webm` (EBML `1A 45 DF A3`) sticker streams.
+     */
+    fun isValidTelegramOrStickerBytes(header: ByteArray, length: Int = header.size): Boolean =
+        isValidImageOrStickerBytes(header, length) ||
+            isValidTgsBytes(header, length) ||
+            isValidWebmBytes(header, length)
+
+    fun isValidTelegramOrStickerFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() == 0L) return false
+        return runCatching {
+            val buf = ByteArray(12)
+            val read = file.inputStream().use { input ->
+                readHeaderBytes(input, buf)
+            }
+            isValidTelegramOrStickerBytes(buf, read)
+        }.getOrDefault(false)
+    }
+
     fun isValidImageOrSticker(context: Context, uri: Uri): Boolean {
         return runCatching {
             val buf = ByteArray(12)
@@ -100,7 +142,16 @@ object MediaFileValidator {
     }
 
     fun isValidSupportedMedia(context: Context, uri: Uri): Boolean {
-        return isValidImageOrSticker(context, uri) || isValidVideoWithTrack(context, uri)
+        if (isValidImageOrSticker(context, uri) || isValidVideoWithTrack(context, uri)) {
+            return true
+        }
+        return runCatching {
+            val buf = ByteArray(12)
+            val read = context.contentResolver.openInputStream(uri)?.use { input ->
+                readHeaderBytes(input, buf)
+            } ?: return@runCatching false
+            isValidWebmBytes(buf, read) || isValidTgsBytes(buf, read)
+        }.getOrDefault(false)
     }
 
     private fun hasValidVideoTrack(extractor: MediaExtractor): Boolean {

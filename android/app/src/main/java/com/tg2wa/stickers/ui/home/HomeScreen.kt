@@ -1,12 +1,13 @@
 package com.tg2wa.stickers.ui.home
 
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -39,13 +40,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -82,6 +81,7 @@ import com.tg2wa.stickers.ui.common.UpdateAvailableDialog
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
 import com.tg2wa.stickers.ui.progress.ConversionProgressSheet
 import com.tg2wa.stickers.ui.theme.oceanicColors
+import com.tg2wa.stickers.ui.theme.oceanicSwitchColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -237,6 +237,9 @@ fun HomeScreen(
     val packGroups by viewModel.packGroups.collectAsStateWithLifecycle()
     val filteredPackGroups by viewModel.filteredPackGroups.collectAsStateWithLifecycle()
     val conversionProgress by viewModel.conversionProgress.collectAsStateWithLifecycle()
+    val activeImports by viewModel.activeImports.collectAsStateWithLifecycle()
+    val inputValidationError by viewModel.inputValidationError.collectAsStateWithLifecycle()
+    val existingPackPrompt by viewModel.existingPackPrompt.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val bannerUpdate by viewModel.bannerUpdate.collectAsStateWithLifecycle()
@@ -257,11 +260,19 @@ fun HomeScreen(
     }
 
     val localMediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia()
+        contract = remember { OpenMultipleMediaChooserContract() }
     ) { uris ->
         if (uris.isNotEmpty()) {
             onRequestNotificationPermission()
-            viewModel.startLocalMediaImport(uris)
+            val trimmedUris = if (uris.size > MAX_LOCAL_IMPORT_ITEMS) {
+                viewModel.showFeedback(
+                    context.getString(R.string.local_media_limit_reached, MAX_LOCAL_IMPORT_ITEMS)
+                )
+                uris.take(MAX_LOCAL_IMPORT_ITEMS)
+            } else {
+                uris
+            }
+            viewModel.startLocalMediaImport(trimmedUris)
         }
     }
 
@@ -470,7 +481,8 @@ fun HomeScreen(
                 MainTab.IMPORT -> {
                     ImportTab(
                         inputText = inputText,
-                        conversionProgress = conversionProgress,
+                        inputError = inputValidationError,
+                        activeImports = activeImports,
                         recentPackGroups = packGroups,
                         savedTelegramPacks = savedTelegramPacks,
                         bannerUpdate = bannerUpdate,
@@ -498,16 +510,14 @@ fun HomeScreen(
                             viewModel.startImport()
                         },
                         onPreviewInputClick = {
-                            val parsed = viewModel.parsePackNameOrShowError()
+                            val parsed = viewModel.prepareTelegramPreview()
                             if (parsed != null) {
                                 onOpenTelegramPreview(parsed)
                             }
                         },
-                        onCancelConversion = viewModel::cancelActiveConversion,
+                        onCancelImport = viewModel::cancelConversionById,
                         onCreateFromDeviceClick = {
-                            localMediaPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                            )
+                            localMediaPickerLauncher.launch(Unit)
                         },
                         onOpenVaultClick = onOpenWhatsAppVault,
                         onOpenSavedTelegramPack = { saved ->
@@ -587,6 +597,44 @@ fun HomeScreen(
             onViewPack = { packId ->
                 viewModel.dismissProgressSheet()
                 onOpenPackDetail(packId)
+            }
+        )
+    }
+
+    existingPackPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissExistingPackPrompt,
+            containerColor = oceanic.surfaceHigh,
+            title = {
+                Text(stringResource(R.string.existing_pack_dialog_title))
+            },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.existing_pack_dialog_message,
+                        prompt.packTitle
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissExistingPackPrompt()
+                        onOpenPackDetail(prompt.targetPackIdentifier)
+                    }
+                ) {
+                    Text(stringResource(R.string.action_open_existing))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        onRequestNotificationPermission()
+                        viewModel.confirmForceReimport()
+                    }
+                ) {
+                    Text(stringResource(R.string.action_reimport_anyway))
+                }
             }
         )
     }
@@ -689,7 +737,8 @@ fun HomeScreen(
                     crashReportsEnabled = crashReportsOptIn,
                     developerNoticesEnabled = noticesOptIn
                 )
-            }
+            },
+            onDismiss = viewModel::dismissPrivacyOnboarding
         )
     }
 }
@@ -697,37 +746,23 @@ fun HomeScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PrivacyOnboardingSheet(
-    onContinue: (crashReportsEnabled: Boolean, developerNoticesEnabled: Boolean) -> Unit
+    onContinue: (crashReportsEnabled: Boolean, developerNoticesEnabled: Boolean) -> Unit,
+    onDismiss: () -> Unit
 ) {
     val oceanic = MaterialTheme.oceanicColors
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
-        confirmValueChange = { it != SheetValue.Hidden }
+        confirmValueChange = { true }
     )
     var crashReportsOptIn by remember { mutableStateOf(false) }
     var developerNoticesOptIn by remember { mutableStateOf(true) }
 
-    val switchColors = if (oceanic.isDark) {
-        SwitchDefaults.colors(
-            checkedThumbColor = Color(0xFF07131C),
-            checkedTrackColor = oceanic.mint,
-            checkedBorderColor = oceanic.mint,
-            uncheckedThumbColor = Color(0xFFE2EEF8),
-            uncheckedTrackColor = Color(0xFF1E3244),
-            uncheckedBorderColor = Color(0xFF5682A3)
-        )
-    } else {
-        SwitchDefaults.colors(
-            checkedTrackColor = oceanic.mint,
-            checkedBorderColor = oceanic.mint
-        )
-    }
+    val switchColors = oceanicSwitchColors()
 
     ModalBottomSheet(
-        onDismissRequest = {},
+        onDismissRequest = onDismiss,
         sheetState = sheetState,
         dragHandle = null,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         containerColor = oceanic.surface
     ) {
         Column(
@@ -864,5 +899,43 @@ private fun PrivacyOnboardingSheet(
                 )
             }
         }
+    }
+}
+
+internal const val MAX_LOCAL_IMPORT_ITEMS = 120
+
+internal class OpenMultipleMediaChooserContract : ActivityResultContract<Unit, List<Uri>>() {
+    override fun createIntent(context: Context, input: Unit): Intent {
+        val innerIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "image/*",
+                    "video/*",
+                    "application/gzip",
+                    "application/x-gzip",
+                    "application/octet-stream"
+                )
+            )
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        return Intent.createChooser(
+            innerIntent,
+            context.getString(R.string.local_media_chooser_title)
+        )
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {
+        if (resultCode != Activity.RESULT_OK || intent == null) return emptyList()
+        val uris = LinkedHashSet<Uri>()
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        }
+        intent.data?.let { uris.add(it) }
+        return uris.toList()
     }
 }

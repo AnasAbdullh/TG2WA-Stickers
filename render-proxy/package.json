@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Zero-dependency Node.js Telegram sticker proxy for Render",
+  "description": "Node.js HTTP proxy and Telegram .wastickers conversion bot for Render",
   "engines": {
     "node": ">=20"
   },

@@ -28,11 +28,12 @@ import com.tg2wa.stickers.update.LatestReleaseInfo
 import com.tg2wa.stickers.update.RemoteNotice
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.UriMediaCopier
+import com.tg2wa.stickers.util.isNetworkAvailable
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
 import com.tg2wa.stickers.worker.PackConversionWorker
 import java.io.File
+import java.util.Collections
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -82,6 +83,18 @@ sealed interface InlineUpdateState {
     data object Error : InlineUpdateState
 }
 
+enum class TelegramImportDecision {
+    ALREADY_IMPORTING,
+    EXISTS_IN_DB,
+    PROCEED
+}
+
+data class ExistingPackPrompt(
+    val packName: String,
+    val packTitle: String,
+    val targetPackIdentifier: String
+)
+
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TG2WAApplication
     private val repository = app.container.repository
@@ -130,6 +143,36 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _conversionProgress = MutableStateFlow(ConversionProgress())
     val conversionProgress: StateFlow<ConversionProgress> = _conversionProgress.asStateFlow()
+
+    private val _inputValidationError = MutableStateFlow<String?>(null)
+    val inputValidationError: StateFlow<String?> = _inputValidationError.asStateFlow()
+
+    private val _existingPackPrompt = MutableStateFlow<ExistingPackPrompt?>(null)
+    val existingPackPrompt: StateFlow<ExistingPackPrompt?> = _existingPackPrompt.asStateFlow()
+
+    private val _pendingImportSeeds = MutableStateFlow<Map<UUID, ConversionProgress>>(emptyMap())
+    private val cancelledStagingIds = Collections.synchronizedSet(HashSet<UUID>())
+    private val handledTerminalWorkIds = HashSet<UUID>()
+    private var initialWorkSnapshotSeen = false
+    private val conversionWorkInfosFlow =
+        workManager.getWorkInfosByTagFlow(PackConversionWorker.TAG_CONVERSION)
+
+    val activeImports: StateFlow<List<ConversionProgress>> = combine(
+        conversionWorkInfosFlow,
+        _pendingImportSeeds
+    ) { infos, seeds ->
+        val byId = infos.associateBy { it.id }
+        val activeFromWork = infos
+            .filter { !it.state.isFinished }
+            .sortedWith(compareBy<WorkInfo> { it.state != WorkInfo.State.RUNNING })
+            .map { info -> mapActiveWorkInfo(info, seeds[info.id]) }
+
+        val pendingOnly = seeds.entries
+            .filter { (id, _) -> id !in byId }
+            .map { (_, seed) -> seed }
+
+        (activeFromWork + pendingOnly).distinctBy { it.workId }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _whitelistRefreshTick = MutableStateFlow(0)
     private val _whitelistCache = MutableStateFlow<Map<String, Boolean>>(emptyMap())
@@ -185,12 +228,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         filterPacks(allPacks, query)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    private var activeWorkId: UUID? = null
-    private var observeJob: Job? = null
-
     init {
         observeWhitelistStatuses()
-        restoreActiveConversionIfRunning()
+        observeAllConversionWork()
         checkForUpdatesInBackground()
         if (proxySettings.isDeveloperNoticesEnabled()) {
             fetchRemoteNoticeInBackground()
@@ -239,20 +279,95 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun restoreActiveConversionIfRunning() {
+    private fun observeAllConversionWork() {
         viewModelScope.launch {
-            val runningInfo = workManager
-                .getWorkInfosByTagFlow(PackConversionWorker.TAG_CONVERSION)
-                .firstOrNull()
-                ?.firstOrNull { !it.state.isFinished }
-                ?: return@launch
+            conversionWorkInfosFlow.collect { infos ->
+                if (!initialWorkSnapshotSeen) {
+                    initialWorkSnapshotSeen = true
+                    infos.filter { it.state.isFinished }.forEach { handledTerminalWorkIds.add(it.id) }
+                    return@collect
+                }
 
-            if (activeWorkId == null) {
-                activeWorkId = runningInfo.id
-                applyWorkInfo(runningInfo)
-                observeWork(runningInfo.id)
+                for (info in infos) {
+                    if (!info.state.isFinished) continue
+                    val seed = _pendingImportSeeds.value[info.id]
+                    if (seed != null) {
+                        _pendingImportSeeds.value = _pendingImportSeeds.value - info.id
+                    }
+                    if (!handledTerminalWorkIds.add(info.id)) continue
+
+                    when (info.state) {
+                        WorkInfo.State.SUCCEEDED -> {
+                            val out = info.outputData
+                            val ids = out.getStringArray(PackConversionWorker.KEY_CREATED_PACK_IDS)
+                                ?.toList()
+                                ?: emptyList()
+                            val isLocalImport =
+                                out.getString(PackConversionWorker.KEY_IMPORT_MODE) == PackConversionWorker.MODE_LOCAL
+                            _conversionProgress.value = ConversionProgress(
+                                workId = info.id.toString(),
+                                packName = out.getString(PackConversionWorker.KEY_PACK_NAME).orEmpty(),
+                                packTitle = out.getString(PackConversionWorker.KEY_PACK_TITLE).orEmpty(),
+                                stage = ConversionStage.COMPLETED,
+                                current = 1,
+                                total = 1,
+                                message = app.getString(R.string.worker_conversion_complete),
+                                createdPackIdentifiers = ids,
+                                warningMessage = out.getString(PackConversionWorker.KEY_WARNING),
+                                openDetailImmediately = isLocalImport
+                            )
+                            refreshWhitelistStatus()
+                        }
+
+                        WorkInfo.State.FAILED -> {
+                            val err = info.outputData.getString(PackConversionWorker.KEY_ERROR)
+                                ?: app.getString(R.string.worker_conversion_failed)
+                            _conversionProgress.value = ConversionProgress(
+                                workId = info.id.toString(),
+                                packName = seed?.packName.orEmpty(),
+                                packTitle = seed?.packTitle.orEmpty(),
+                                stage = ConversionStage.FAILED,
+                                errorMessage = err
+                            )
+                        }
+
+                        WorkInfo.State.CANCELLED -> {
+                            if (_conversionProgress.value.workId == info.id.toString()) {
+                                _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
+                            }
+                            _feedbackMessage.value = app.getString(R.string.import_cancelled)
+                        }
+
+                        else -> Unit
+                    }
+                }
             }
         }
+    }
+
+    private fun mapActiveWorkInfo(info: WorkInfo, seed: ConversionProgress?): ConversionProgress {
+        val p = info.progress
+        val stageName = p.getString(PackConversionWorker.KEY_STAGE)
+        val stage = runCatching {
+            if (stageName != null) ConversionStage.valueOf(stageName)
+            else seed?.stage ?: ConversionStage.FETCHING_METADATA
+        }.getOrDefault(seed?.stage ?: ConversionStage.FETCHING_METADATA)
+
+        return ConversionProgress(
+            workId = info.id.toString(),
+            packName = p.getString(PackConversionWorker.KEY_PACK_NAME).orEmpty().ifBlank {
+                seed?.packName.orEmpty()
+            },
+            packTitle = p.getString(PackConversionWorker.KEY_PACK_TITLE).orEmpty().ifBlank {
+                seed?.packTitle.orEmpty()
+            },
+            stage = stage,
+            current = p.getInt(PackConversionWorker.KEY_CURRENT, seed?.current ?: 0),
+            total = p.getInt(PackConversionWorker.KEY_TOTAL, seed?.total ?: 0),
+            message = p.getString(PackConversionWorker.KEY_MESSAGE).orEmpty().ifBlank {
+                seed?.message ?: app.getString(R.string.progress_preparing)
+            }
+        )
     }
 
     fun selectTab(tab: MainTab) {
@@ -273,6 +388,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onInputChanged(value: String) {
         _inputText.value = value
+        if (_inputValidationError.value != null) {
+            _inputValidationError.value = null
+        }
     }
 
     fun onSearchQueryChanged(value: String) {
@@ -314,6 +432,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 pack.name.contains(trimmed, ignoreCase = true) ||
                     pack.publisher.contains(trimmed, ignoreCase = true)
             }
+        }
+
+        internal fun evaluateTelegramImportDecision(
+            isAlreadyImporting: Boolean,
+            existsInDatabase: Boolean,
+            forceReimport: Boolean
+        ): TelegramImportDecision = when {
+            isAlreadyImporting -> TelegramImportDecision.ALREADY_IMPORTING
+            existsInDatabase && !forceReimport -> TelegramImportDecision.EXISTS_IN_DB
+            else -> TelegramImportDecision.PROCEED
         }
     }
 
@@ -365,9 +493,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun parsePackNameOrShowError(rawInput: String = _inputText.value): String? {
-        val parsed = ProxyApiClient.parsePackName(rawInput)
+        val parsed = ProxyApiClient.parseStrictPackLink(rawInput)
         if (parsed == null) {
-            _feedbackMessage.value = app.getString(R.string.invalid_pack_input)
+            _inputValidationError.value = app.getString(R.string.invalid_pack_link_inline)
+        } else {
+            _inputValidationError.value = null
+        }
+        return parsed
+    }
+
+    fun prepareTelegramPreview(rawInput: String = _inputText.value): String? {
+        val parsed = parsePackNameOrShowError(rawInput) ?: return null
+        if (!isNetworkAvailable(app)) {
+            _feedbackMessage.value = app.getString(R.string.error_no_internet)
+            return null
         }
         return parsed
     }
@@ -481,21 +620,30 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
         val packTitle = app.getString(R.string.local_pack_default_title)
         val sourceKey = "custom_${System.currentTimeMillis()}"
-        _conversionProgress.value = ConversionProgress(
-            packName = sourceKey,
-            packTitle = packTitle,
-            stage = ConversionStage.CONVERTING,
-            current = 0,
-            total = uris.size,
-            message = app.getString(R.string.local_importing_files)
+        val stagingId = UUID.randomUUID()
+        _pendingImportSeeds.value = _pendingImportSeeds.value + (
+            stagingId to ConversionProgress(
+                workId = stagingId.toString(),
+                packName = sourceKey,
+                packTitle = packTitle,
+                stage = ConversionStage.CONVERTING,
+                current = 0,
+                total = uris.size,
+                message = app.getString(R.string.local_importing_files)
+            )
         )
 
         viewModelScope.launch {
             val validUris = withContext(Dispatchers.IO) {
                 uris.filter { MediaFileValidator.isValidSupportedMedia(app, it) }
             }
+            if (stagingId in cancelledStagingIds) {
+                cancelledStagingIds.remove(stagingId)
+                _pendingImportSeeds.value = _pendingImportSeeds.value - stagingId
+                return@launch
+            }
             if (validUris.isEmpty()) {
-                _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
+                _pendingImportSeeds.value = _pendingImportSeeds.value - stagingId
                 _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
                 return@launch
             }
@@ -507,15 +655,22 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val copiedFiles = withContext(Dispatchers.IO) {
                 UriMediaCopier.copyUrisToDirectory(app, validUris, stagedDir)
             }
+            if (stagingId in cancelledStagingIds) {
+                cancelledStagingIds.remove(stagingId)
+                _pendingImportSeeds.value = _pendingImportSeeds.value - stagingId
+                stagedDir.deleteRecursively()
+                return@launch
+            }
             if (copiedFiles.isEmpty()) {
                 stagedDir.deleteRecursively()
-                _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
+                _pendingImportSeeds.value = _pendingImportSeeds.value - stagingId
                 _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
                 return@launch
             }
 
             val request = OneTimeWorkRequestBuilder<PackConversionWorker>()
                 .addTag(PackConversionWorker.TAG_CONVERSION)
+                .addTag(PackConversionWorker.TAG_LOCAL_IMPORT_ACTIVE)
                 .setInputData(
                     workDataOf(
                         PackConversionWorker.KEY_IMPORT_MODE to PackConversionWorker.MODE_LOCAL,
@@ -526,142 +681,150 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 .build()
 
-            activeWorkId = request.id
-            _conversionProgress.value = _conversionProgress.value.copy(
-                workId = request.id.toString()
+            val remaining = _pendingImportSeeds.value - stagingId
+            _pendingImportSeeds.value = remaining + (
+                request.id to ConversionProgress(
+                    workId = request.id.toString(),
+                    packName = sourceKey,
+                    packTitle = packTitle,
+                    stage = ConversionStage.CONVERTING,
+                    current = 0,
+                    total = copiedFiles.size,
+                    message = app.getString(R.string.worker_converting, 0, copiedFiles.size)
+                )
             )
 
             workManager.enqueueUniqueWork(
-                PackConversionWorker.UNIQUE_CONVERSION_WORK_NAME,
+                PackConversionWorker.UNIQUE_LOCAL_CONVERSION_WORK_NAME,
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
-            observeWork(request.id)
         }
     }
 
-    fun startImport(rawInput: String = _inputText.value, fromExternalIntent: Boolean = false) {
-        val parsed = ProxyApiClient.parsePackName(rawInput)
+    fun startImport(
+        rawInput: String = _inputText.value,
+        fromExternalIntent: Boolean = false,
+        forceReimport: Boolean = false
+    ) {
+        val parsed = if (fromExternalIntent || forceReimport) {
+            ProxyApiClient.parsePackName(rawInput, allowRawSetName = true)
+        } else {
+            ProxyApiClient.parseStrictPackLink(rawInput)
+        }
         if (parsed == null) {
-            _feedbackMessage.value = app.getString(R.string.invalid_pack_input)
+            if (fromExternalIntent) {
+                _feedbackMessage.value = app.getString(R.string.invalid_pack_link_inline)
+            } else {
+                _inputValidationError.value = app.getString(R.string.invalid_pack_link_inline)
+            }
             return
         }
+        _inputValidationError.value = null
         if (fromExternalIntent) {
             _selectedTab.value = MainTab.IMPORT
             _navigateHomeEvents.tryEmit(Unit)
         }
-        _inputText.value = rawInput.trim()
-        CrashReportManager.recordDiagnostic("import: start (mode=TELEGRAM)")
+        if (!isNetworkAvailable(app)) {
+            _feedbackMessage.value = app.getString(R.string.error_no_internet)
+            return
+        }
 
-        val request = OneTimeWorkRequestBuilder<PackConversionWorker>()
-            .addTag(PackConversionWorker.TAG_CONVERSION)
-            .setInputData(
-                workDataOf(
-                    PackConversionWorker.KEY_PACK_INPUT to parsed,
-                    PackConversionWorker.KEY_PROXY_URL to proxySettings.getCustomProxyBaseUrl().orEmpty()
-                )
-            )
-            .build()
+        viewModelScope.launch {
+            val workName = PackConversionWorker.telegramWorkName(parsed)
+            val existingWorkInfos = workManager
+                .getWorkInfosForUniqueWorkFlow(workName)
+                .firstOrNull()
+                .orEmpty()
+            val alreadyInFlight = existingWorkInfos.any { !it.state.isFinished }
 
-        activeWorkId = request.id
-        _conversionProgress.value = ConversionProgress(
-            workId = request.id.toString(),
-            packName = parsed,
-            packTitle = parsed,
-            stage = ConversionStage.FETCHING_METADATA,
-            message = app.getString(R.string.import_starting, parsed)
-        )
-
-        workManager.enqueueUniqueWork(
-            PackConversionWorker.UNIQUE_CONVERSION_WORK_NAME,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
-            request
-        )
-
-        observeWork(request.id)
-    }
-
-    private fun observeWork(workId: UUID) {
-        observeJob?.cancel()
-        observeJob = viewModelScope.launch {
-            workManager.getWorkInfoByIdFlow(workId).collect { info ->
-                if (info == null || activeWorkId != workId) return@collect
-                applyWorkInfo(info)
-                if (info.state.isFinished) {
-                    observeJob?.cancel()
-                }
+            val existingPacks = if (!alreadyInFlight && !forceReimport) {
+                repository.findExistingPacksBySourceTelegramName(parsed)
+            } else {
+                emptyList()
             }
+
+            when (evaluateTelegramImportDecision(alreadyInFlight, existingPacks.isNotEmpty(), forceReimport)) {
+                TelegramImportDecision.ALREADY_IMPORTING -> {
+                    _feedbackMessage.value = app.getString(R.string.import_already_in_progress)
+                    return@launch
+                }
+
+                TelegramImportDecision.EXISTS_IN_DB -> {
+                    val primary = existingPacks.first()
+                    _existingPackPrompt.value = ExistingPackPrompt(
+                        packName = parsed,
+                        packTitle = primary.name.ifBlank { parsed },
+                        targetPackIdentifier = primary.identifier
+                    )
+                    return@launch
+                }
+
+                TelegramImportDecision.PROCEED -> Unit
+            }
+
+            CrashReportManager.recordDiagnostic("import: start (mode=TELEGRAM, force=$forceReimport)")
+            val request = OneTimeWorkRequestBuilder<PackConversionWorker>()
+                .addTag(PackConversionWorker.TAG_CONVERSION)
+                .addTag(PackConversionWorker.TAG_TELEGRAM_IMPORT_ACTIVE)
+                .setInputData(
+                    workDataOf(
+                        PackConversionWorker.KEY_PACK_INPUT to parsed,
+                        PackConversionWorker.KEY_PROXY_URL to proxySettings.getCustomProxyBaseUrl().orEmpty()
+                    )
+                )
+                .build()
+
+            val seed = ConversionProgress(
+                workId = request.id.toString(),
+                packName = parsed,
+                packTitle = parsed,
+                stage = ConversionStage.FETCHING_METADATA,
+                message = app.getString(R.string.import_starting, parsed)
+            )
+            _pendingImportSeeds.value = _pendingImportSeeds.value + (request.id to seed)
+            if (!forceReimport && !fromExternalIntent) {
+                _inputText.value = ""
+            }
+
+            val policy = if (forceReimport) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+            workManager.enqueueUniqueWork(workName, policy, request)
         }
     }
 
-    private fun applyWorkInfo(info: WorkInfo) {
-        val workId = info.id
-        when (info.state) {
-            WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED -> {
-                val p = info.progress
-                val stageName = p.getString(PackConversionWorker.KEY_STAGE)
-                val stage = runCatching {
-                    if (stageName != null) ConversionStage.valueOf(stageName)
-                    else ConversionStage.FETCHING_METADATA
-                }.getOrDefault(ConversionStage.FETCHING_METADATA)
+    fun dismissExistingPackPrompt() {
+        _existingPackPrompt.value = null
+    }
 
-                _conversionProgress.value = _conversionProgress.value.copy(
-                    workId = workId.toString(),
-                    packName = p.getString(PackConversionWorker.KEY_PACK_NAME)
-                        ?: _conversionProgress.value.packName,
-                    packTitle = p.getString(PackConversionWorker.KEY_PACK_TITLE)
-                        ?: _conversionProgress.value.packTitle,
-                    stage = stage,
-                    current = p.getInt(PackConversionWorker.KEY_CURRENT, 0),
-                    total = p.getInt(PackConversionWorker.KEY_TOTAL, 0),
-                    message = p.getString(PackConversionWorker.KEY_MESSAGE)
-                        ?: _conversionProgress.value.message
-                )
-            }
+    fun confirmForceReimport() {
+        val prompt = _existingPackPrompt.value ?: return
+        _existingPackPrompt.value = null
+        startImport(
+            rawInput = prompt.packName,
+            fromExternalIntent = false,
+            forceReimport = true
+        )
+    }
 
-            WorkInfo.State.SUCCEEDED -> {
-                val out = info.outputData
-                val ids = out.getStringArray(PackConversionWorker.KEY_CREATED_PACK_IDS)?.toList()
-                    ?: emptyList()
-                val isLocalImport =
-                    out.getString(PackConversionWorker.KEY_IMPORT_MODE) == PackConversionWorker.MODE_LOCAL
-                _conversionProgress.value = ConversionProgress(
-                    workId = workId.toString(),
-                    packName = out.getString(PackConversionWorker.KEY_PACK_NAME).orEmpty(),
-                    packTitle = out.getString(PackConversionWorker.KEY_PACK_TITLE).orEmpty(),
-                    stage = ConversionStage.COMPLETED,
-                    current = 1,
-                    total = 1,
-                    message = app.getString(R.string.worker_conversion_complete),
-                    createdPackIdentifiers = ids,
-                    warningMessage = out.getString(PackConversionWorker.KEY_WARNING),
-                    openDetailImmediately = isLocalImport
-                )
-                _inputText.value = ""
-                refreshWhitelistStatus()
-            }
-
-            WorkInfo.State.FAILED -> {
-                val err = info.outputData.getString(PackConversionWorker.KEY_ERROR)
-                    ?: app.getString(R.string.worker_conversion_failed)
-                _conversionProgress.value = _conversionProgress.value.copy(
-                    stage = ConversionStage.FAILED,
-                    errorMessage = err
-                )
-            }
-
-            WorkInfo.State.CANCELLED -> {
-                _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
-                _feedbackMessage.value = app.getString(R.string.import_cancelled)
-            }
+    fun cancelConversionById(workId: String?) {
+        val uuid = runCatching { workId?.let(UUID::fromString) }.getOrNull() ?: return
+        cancelledStagingIds.add(uuid)
+        _pendingImportSeeds.value = _pendingImportSeeds.value - uuid
+        workManager.cancelWorkById(uuid)
+        if (_conversionProgress.value.workId == workId) {
+            _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
         }
     }
 
     fun cancelActiveConversion() {
-        activeWorkId?.let { workManager.cancelWorkById(it) }
-        observeJob?.cancel()
-        activeWorkId = null
-        _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
+        val currentWorkId = _conversionProgress.value.workId
+        if (!currentWorkId.isNullOrBlank()) {
+            cancelConversionById(currentWorkId)
+            return
+        }
+        activeImports.value.forEach { item ->
+            item.workId?.let { cancelConversionById(it) }
+        }
     }
 
     fun dismissProgressSheet() {
@@ -752,6 +915,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _activeNotice.value = null
         }
+    }
+
+    fun dismissPrivacyOnboarding() {
+        completePrivacyOnboarding(
+            crashReportsEnabled = false,
+            developerNoticesEnabled = true
+        )
     }
 
     fun checkForUpdatesManually() {

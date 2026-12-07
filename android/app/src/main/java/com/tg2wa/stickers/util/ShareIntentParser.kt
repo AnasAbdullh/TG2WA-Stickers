@@ -21,7 +21,7 @@ object ShareIntentParser {
             Intent.ACTION_VIEW -> {
                 val raw = intent.dataString?.trim().orEmpty()
                 if (raw.isEmpty()) return IncomingShareAction.None
-                val packName = ProxyApiClient.parsePackName(raw)
+                val packName = ProxyApiClient.parseStrictPackLink(raw)
                 if (packName != null) {
                     IncomingShareAction.TelegramPack(packName)
                 } else {
@@ -36,7 +36,7 @@ object ShareIntentParser {
                 }
                 val rawText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
                 if (rawText.isEmpty()) return IncomingShareAction.None
-                val packName = ProxyApiClient.parsePackName(rawText)
+                val packName = ProxyApiClient.parseStrictPackLink(rawText)
                 if (packName != null) {
                     IncomingShareAction.TelegramPack(packName)
                 } else {

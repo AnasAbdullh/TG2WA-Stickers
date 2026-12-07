@@ -34,9 +34,33 @@ class ProxyApiClientTest {
         assertEquals("EmojiPack1", ProxyApiClient.parsePackName("https://t.me/addemoji/EmojiPack1"))
         assertEquals("Emoji_Two", ProxyApiClient.parsePackName("telegram.me/addemoji/Emoji_Two?ref=share"))
         assertEquals("CuteCats", ProxyApiClient.parsePackName("Check out these stickers! https://t.me/addstickers/CuteCats"))
+        assertEquals("TgCats", ProxyApiClient.parsePackName("tg://addstickers?set=TgCats"))
         assertEquals("Raw_Pack_1", ProxyApiClient.parsePackName("Raw_Pack_1"))
+        assertNull(ProxyApiClient.parsePackName("https://t.me/addstickers/bad-name!"))
         assertNull(ProxyApiClient.parsePackName("https://t.me/someuser"))
         assertNull(ProxyApiClient.parsePackName(""))
+    }
+
+    @Test
+    fun `parseStrictPackLink accepts Telegram links and rejects malformed or raw words`() {
+        assertEquals("JihadiAziz", ProxyApiClient.parseStrictPackLink("https://t.me/addstickers/JihadiAziz"))
+        assertEquals("Animals_Pack", ProxyApiClient.parseStrictPackLink("http://telegram.me/addstickers/Animals_Pack?start=1"))
+        assertEquals("CoolStickers", ProxyApiClient.parseStrictPackLink("t.me/addstickers/CoolStickers/"))
+        assertEquals("EmojiPack1", ProxyApiClient.parseStrictPackLink("https://t.me/addemoji/EmojiPack1"))
+        assertEquals("CuteCats", ProxyApiClient.parseStrictPackLink("Check out these stickers! https://t.me/addstickers/CuteCats"))
+        assertEquals("TgCats", ProxyApiClient.parseStrictPackLink("tg://addstickers?set=TgCats"))
+        assertEquals("Emoji_Two", ProxyApiClient.parseStrictPackLink("tg://addemoji?domain=x&set=Emoji_Two&ref=share"))
+
+        assertNull(ProxyApiClient.parseStrictPackLink(""))
+        assertNull(ProxyApiClient.parseStrictPackLink("   "))
+        assertNull(ProxyApiClient.parseStrictPackLink("ab"))
+        assertNull(ProxyApiClient.parseStrictPackLink("hrhejrj"))
+        assertNull(ProxyApiClient.parseStrictPackLink("Raw_Pack_1"))
+        assertNull(ProxyApiClient.parseStrictPackLink("https://t.me/addstickers/bad-name!"))
+        assertNull(ProxyApiClient.parseStrictPackLink("tg://addstickers?set=bad-name!"))
+        assertNull(ProxyApiClient.parseStrictPackLink("https://fake-t.me/addstickers/Animals"))
+        assertNull(ProxyApiClient.parseStrictPackLink("https://t.me/somechannel"))
+        assertNull(ProxyApiClient.parseStrictPackLink("https://example.com"))
     }
 
     @Test

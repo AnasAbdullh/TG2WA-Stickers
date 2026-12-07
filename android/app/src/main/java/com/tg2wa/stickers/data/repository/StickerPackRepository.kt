@@ -12,6 +12,7 @@ import com.tg2wa.stickers.data.remote.StreamedDownloadItem
 import com.tg2wa.stickers.data.remote.dto.TelegramPackDto
 import com.tg2wa.stickers.domain.converter.ConversionEngine
 import com.tg2wa.stickers.domain.converter.ConversionOutput
+import com.tg2wa.stickers.domain.converter.ConversionSemaphore
 import com.tg2wa.stickers.domain.converter.FFmpegKitRunner
 import com.tg2wa.stickers.domain.converter.LocalMediaInput
 import com.tg2wa.stickers.domain.converter.StaticWebpConverter
@@ -98,6 +99,11 @@ class StickerPackRepository(
     fun observePack(identifier: String): Flow<StickerPack?> =
         dao.observePackWithStickers(identifier).map { it?.toDomainModel() }
 
+    suspend fun findExistingPacksBySourceTelegramName(sourceTelegramName: String): List<StickerPackEntity> =
+        withContext(Dispatchers.IO) {
+            dao.getPackEntitiesBySourceTelegramName(sourceTelegramName.trim())
+        }
+
     suspend fun fetchTelegramPack(
         packNameOrUrl: String,
         baseUrl: String = ProxyApiClient.AUTO_PROXY_URL,
@@ -112,6 +118,7 @@ class StickerPackRepository(
         botToken: String = "",
         publisher: String = ConversionEngine.DEFAULT_PUBLISHER,
         injectExifMetadata: Boolean = false,
+        ownerId: String = "repo_${UUID.randomUUID()}",
         onDownloadProgress: suspend (completed: Int, total: Int) -> Unit,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
@@ -141,17 +148,19 @@ class StickerPackRepository(
             }
 
             val conversionResult = try {
-                conversionEngine.convertAndPackageStreaming(
-                    tgName = packDto.name,
-                    tgTitle = packDto.title,
-                    totalStickerCount = packDto.stickers.size,
-                    promoteMinorStaticUpfront = promoteMinorStaticUpfront,
-                    incomingChannel = channel,
-                    publisher = publisher,
-                    injectExifMetadata = injectExifMetadata,
-                    onConvertProgress = onConvertProgress,
-                    onValidating = onValidating
-                )
+                ConversionSemaphore.withPermit(ownerId) {
+                    conversionEngine.convertAndPackageStreaming(
+                        tgName = packDto.name,
+                        tgTitle = packDto.title,
+                        totalStickerCount = packDto.stickers.size,
+                        promoteMinorStaticUpfront = promoteMinorStaticUpfront,
+                        incomingChannel = channel,
+                        publisher = publisher,
+                        injectExifMetadata = injectExifMetadata,
+                        onConvertProgress = onConvertProgress,
+                        onValidating = onValidating
+                    )
+                }
             } catch (t: Throwable) {
                 if (downloadJob.isCompleted) {
                     runCatching { downloadJob.await() }.exceptionOrNull()?.let { throw it }
@@ -174,18 +183,21 @@ class StickerPackRepository(
         localInputs: List<LocalMediaInput>,
         publisher: String = ConversionEngine.DEFAULT_PUBLISHER,
         injectExifMetadata: Boolean = false,
+        ownerId: String = "repo_${UUID.randomUUID()}",
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
     ): ConversionOutput {
-        val output = conversionEngine.convertAndPackageLocal(
-            sourceKey = sourceKey,
-            packTitle = packTitle,
-            localInputs = localInputs,
-            publisher = publisher,
-            injectExifMetadata = injectExifMetadata,
-            onConvertProgress = onConvertProgress,
-            onValidating = onValidating
-        )
+        val output = ConversionSemaphore.withPermit(ownerId) {
+            conversionEngine.convertAndPackageLocal(
+                sourceKey = sourceKey,
+                packTitle = packTitle,
+                localInputs = localInputs,
+                publisher = publisher,
+                injectExifMetadata = injectExifMetadata,
+                onConvertProgress = onConvertProgress,
+                onValidating = onValidating
+            )
+        }
         persistPackBundles(sourceKey = sourceKey, output = output)
         return output
     }
@@ -195,18 +207,21 @@ class StickerPackRepository(
         packTitle: String,
         downloadedStickers: List<DownloadedSticker>,
         publisher: String,
+        ownerId: String = "repo_${UUID.randomUUID()}",
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
     ): ConversionOutput {
-        val output = conversionEngine.convertAndPackage(
-            tgName = sourceKey,
-            tgTitle = packTitle,
-            downloadedStickers = downloadedStickers,
-            publisher = publisher,
-            injectExifMetadata = true,
-            onConvertProgress = onConvertProgress,
-            onValidating = onValidating
-        )
+        val output = ConversionSemaphore.withPermit(ownerId) {
+            conversionEngine.convertAndPackage(
+                tgName = sourceKey,
+                tgTitle = packTitle,
+                downloadedStickers = downloadedStickers,
+                publisher = publisher,
+                injectExifMetadata = true,
+                onConvertProgress = onConvertProgress,
+                onValidating = onValidating
+            )
+        }
         persistPackBundles(sourceKey = sourceKey, output = output)
         return output
     }

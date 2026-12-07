@@ -831,22 +831,33 @@ class ProxyApiClient(
                 .build()
         }
 
-        private val URL_REGEX =
-            Regex("""(?:https?://)?(?:t\.me|telegram\.me)/(?:addstickers|addemoji)/([a-zA-Z0-9_]{1,64})(?:[/?#].*)?""")
+        private val URL_REGEX = Regex(
+            """(?:^|(?<=[\s(\[<]))(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/(?:addstickers|addemoji)/([a-zA-Z0-9_]{1,64})(?=$|[\s/?#)\]>])""",
+            RegexOption.IGNORE_CASE
+        )
+        private val TG_SCHEME_REGEX = Regex(
+            """(?:^|(?<=[\s(\[<]))tg://(?:addstickers|addemoji)\?(?:[^#\s]*&)?set=([a-zA-Z0-9_]{1,64})(?=$|[\s&#)\]>])""",
+            RegexOption.IGNORE_CASE
+        )
         private val RAW_NAME_REGEX = Regex("""^[a-zA-Z0-9_]{1,64}$""")
 
-        fun parsePackName(rawInput: String): String? {
+        fun parseStrictPackLink(rawInput: String): String? =
+            parsePackName(rawInput, allowRawSetName = false)
+
+        fun parsePackName(rawInput: String, allowRawSetName: Boolean = true): String? {
             val trimmed = rawInput.trim()
             if (trimmed.isEmpty()) return null
 
             URL_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
+            TG_SCHEME_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it }
 
             val tokens = trimmed.split(Regex("""\s+"""))
             for (token in tokens) {
                 URL_REGEX.find(token)?.groupValues?.getOrNull(1)?.let { return it }
+                TG_SCHEME_REGEX.find(token)?.groupValues?.getOrNull(1)?.let { return it }
             }
 
-            return trimmed.takeIf { RAW_NAME_REGEX.matches(it) }
+            return if (allowRawSetName) trimmed.takeIf { RAW_NAME_REGEX.matches(it) } else null
         }
 
         fun isValidProxyBaseUrl(rawUrl: String): Boolean {

@@ -17,6 +17,7 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkInfo
 import com.tg2wa.stickers.BuildConfig
+import com.tg2wa.stickers.R
 import com.tg2wa.stickers.ProxySettingsStore
 import com.tg2wa.stickers.data.backup.BackupManager
 import com.tg2wa.stickers.data.backup.BackupManifest
@@ -29,6 +30,7 @@ import com.tg2wa.stickers.data.remote.StreamedDownloadItem
 import com.tg2wa.stickers.data.remote.dto.TelegramStickerDto
 import com.tg2wa.stickers.data.repository.StickerPackRepository
 import com.tg2wa.stickers.domain.converter.ConversionEngine
+import com.tg2wa.stickers.domain.converter.ConversionSemaphore
 import com.tg2wa.stickers.domain.converter.FfmpegExecutionResult
 import com.tg2wa.stickers.domain.converter.FfmpegRunner
 import com.tg2wa.stickers.domain.converter.LocalMediaClassifier
@@ -55,13 +57,23 @@ import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
 import com.tg2wa.stickers.ui.detail.SequentialNextStep
 import com.tg2wa.stickers.ui.home.HomeViewModel
 import com.tg2wa.stickers.ui.home.InlineUpdateState
+import com.tg2wa.stickers.ui.home.OpenMultipleMediaChooserContract
 import com.tg2wa.stickers.ui.home.PackFilter
+import com.tg2wa.stickers.ui.home.TelegramImportDecision
 import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.LatestReleaseInfo
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.IncomingShareAction
 import com.tg2wa.stickers.util.ShareIntentParser
+import com.tg2wa.stickers.util.isNetworkAvailable
+import com.tg2wa.stickers.util.resolveFriendlyNetworkError
 import com.tg2wa.stickers.worker.PackConversionWorker
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -86,7 +98,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -1210,6 +1224,206 @@ class CustomPackFeaturesTest {
         assertEquals(BuildConfig.TG2WA_PROXY_BASE_URL, resetUrl)
         assertEquals(null, store.getCustomProxyBaseUrl())
         assertEquals(BuildConfig.PROXY_BASE_URL, store.getProxyBaseUrl())
+    }
+
+    @Test
+    fun `concurrent import guards, case-insensitive DAO lookup, semaphore isolation, and media chooser contract`() = runBlocking {
+        // 1. ShareIntentParser rejects malformed URLs and raw arbitrary words
+        val badLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/addstickers/bad-name!"))
+        assertTrue(ShareIntentParser.parse(badLinkIntent) is IncomingShareAction.InvalidTelegramLink)
+        val rawWordIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "hrhejrj")
+        }
+        assertTrue(ShareIntentParser.parse(rawWordIntent) is IncomingShareAction.InvalidTelegramLink)
+
+        // 2. Duplicate / existing pack decision logic
+        assertEquals(
+            TelegramImportDecision.ALREADY_IMPORTING,
+            HomeViewModel.evaluateTelegramImportDecision(
+                isAlreadyImporting = true,
+                existsInDatabase = true,
+                forceReimport = true
+            )
+        )
+        assertEquals(
+            TelegramImportDecision.EXISTS_IN_DB,
+            HomeViewModel.evaluateTelegramImportDecision(
+                isAlreadyImporting = false,
+                existsInDatabase = true,
+                forceReimport = false
+            )
+        )
+        assertEquals(
+            TelegramImportDecision.PROCEED,
+            HomeViewModel.evaluateTelegramImportDecision(
+                isAlreadyImporting = false,
+                existsInDatabase = true,
+                forceReimport = true
+            )
+        )
+        assertEquals(
+            TelegramImportDecision.PROCEED,
+            HomeViewModel.evaluateTelegramImportDecision(
+                isAlreadyImporting = false,
+                existsInDatabase = false,
+                forceReimport = false
+            )
+        )
+
+        // 3. Lowercased unique work names & distinct notification IDs
+        assertEquals("tg_import_mypack_1", PackConversionWorker.telegramWorkName("  MyPack_1  "))
+        assertEquals(
+            PackConversionWorker.telegramWorkName("CatPack"),
+            PackConversionWorker.telegramWorkName("catpack")
+        )
+        val idA = java.util.UUID.fromString("12345678-1111-2222-3333-abcdef012345")
+        val idB = java.util.UUID.fromString("87654321-4444-5555-6666-fedcba543210")
+        val notifA = PackConversionWorker.workerNotificationId(idA)
+        val notifB = PackConversionWorker.workerNotificationId(idB)
+        assertTrue(notifA > PackConversionWorker.NOTIFICATION_ID_BASE)
+        assertTrue(notifB > PackConversionWorker.NOTIFICATION_ID_BASE)
+        assertNotEquals(notifA, notifB)
+
+        // 4. Case-insensitive Room DAO lookup by sourceTelegramName
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val dao = db.stickerPackDao()
+        withContext(Dispatchers.IO) {
+            dao.insertPack(
+                StickerPackEntity(
+                    identifier = "ci_pack_1",
+                    name = "Cat Pack",
+                    publisher = "TG2WA",
+                    trayImageFile = "tray.png",
+                    imageDataVersion = "1",
+                    avoidCache = false,
+                    animatedStickerPack = false,
+                    sourceTelegramName = "CatPack",
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            assertEquals(1, dao.getPackEntitiesBySourceTelegramName("catpack").size)
+            assertEquals(1, dao.getPackEntitiesBySourceTelegramName("CATPACK").size)
+            dao.deletePacksBySourceTelegramName("cAtPaCk")
+            assertTrue(dao.getPackEntitiesBySourceTelegramName("CatPack").isEmpty())
+        }
+
+        // 5. ConversionSemaphore serializes concurrent permits and scopes cancellation to owner
+        var activeCount = 0
+        var maxActive = 0
+        val cancelledSessionIds = mutableListOf<Long>()
+        val job1 = launch(Dispatchers.Default) {
+            ConversionSemaphore.withPermit("worker-1") {
+                activeCount++
+                if (activeCount > maxActive) maxActive = activeCount
+                ConversionSemaphore.onSessionStarted(101L)
+                delay(40)
+                // Cancelling worker-2 must NOT touch worker-1's session
+                ConversionSemaphore.cancelOwner("worker-2") { cancelledSessionIds.add(it) }
+                assertTrue(cancelledSessionIds.isEmpty())
+                // Cancelling worker-1 cancels ONLY 101L
+                ConversionSemaphore.cancelOwner("worker-1") { cancelledSessionIds.add(it) }
+                ConversionSemaphore.onSessionFinished(101L)
+                activeCount--
+            }
+        }
+        val job2 = launch(Dispatchers.Default) {
+            delay(10)
+            ConversionSemaphore.withPermit("worker-2") {
+                activeCount++
+                if (activeCount > maxActive) maxActive = activeCount
+                delay(20)
+                activeCount--
+            }
+        }
+        job1.join()
+        job2.join()
+        assertEquals(1, maxActive)
+        assertEquals(listOf(101L), cancelledSessionIds)
+
+        // 6. System media chooser contract wraps ACTION_GET_CONTENT with ACTION_CHOOSER + multi-select
+        val chooserContract = OpenMultipleMediaChooserContract()
+        val chooserIntent = chooserContract.createIntent(context, Unit)
+        assertEquals(Intent.ACTION_CHOOSER, chooserIntent.action)
+        val inner = androidx.core.content.IntentCompat.getParcelableExtra(
+            chooserIntent,
+            Intent.EXTRA_INTENT,
+            Intent::class.java
+        )
+        assertEquals(Intent.ACTION_GET_CONTENT, inner?.action)
+        assertEquals(true, inner?.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+        val mimeTypes = inner?.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList().orEmpty()
+        assertTrue(mimeTypes.contains("image/*"))
+        assertTrue(mimeTypes.contains("video/*"))
+
+        val u1 = Uri.parse("content://media/external/images/10")
+        val u2 = Uri.parse("content://media/external/video/20")
+        val clipResult = Intent().apply {
+            clipData = ClipData.newRawUri("media", u1).apply {
+                addItem(ClipData.Item(u2))
+            }
+        }
+        assertEquals(listOf(u1, u2), chooserContract.parseResult(Activity.RESULT_OK, clipResult))
+        assertTrue(chooserContract.parseResult(Activity.RESULT_CANCELED, clipResult).isEmpty())
+    }
+
+    @Test
+    fun `offline detection checks validated internet capabilities and maps network errors cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val shadowCm = Shadows.shadowOf(cm)
+
+        // 1. Network with INTERNET only (not VALIDATED) -> offline / unvalidated
+        val initialNetwork = cm.activeNetwork
+        if (initialNetwork != null) {
+            val unvalidatedCaps = ShadowNetworkCapabilities.newInstance()
+            Shadows.shadowOf(unvalidatedCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            shadowCm.setNetworkCapabilities(initialNetwork, unvalidatedCaps)
+            assertFalse(isNetworkAvailable(context))
+
+            // 2. Validated INTERNET capability -> online
+            val validatedCaps = ShadowNetworkCapabilities.newInstance()
+            Shadows.shadowOf(validatedCaps).apply {
+                addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
+            shadowCm.setNetworkCapabilities(initialNetwork, validatedCaps)
+            assertTrue(isNetworkAvailable(context))
+        }
+
+        // 3. Offline when no active network
+        shadowCm.setDefaultNetworkActive(false)
+        @Suppress("DEPRECATION")
+        shadowCm.setActiveNetworkInfo(null)
+        assertFalse(isNetworkAvailable(context))
+
+        // 4. Network error mapping suppresses raw hostnames like tg2wa-proxy.onrender.com
+        val expectedFriendly = context.getString(R.string.error_no_internet)
+        assertEquals(
+            "No internet connection. Please check your Wi-Fi or mobile data and try again.",
+            expectedFriendly
+        )
+
+        val unknownHost = UnknownHostException(
+            "Unable to resolve host \"tg2wa-proxy.onrender.com\": No address associated with hostname"
+        )
+        val connectEx = ConnectException("Failed to connect to tg2wa-proxy.onrender.com/1.2.3.4:443")
+        val timeoutEx = SocketTimeoutException("failed to connect to tg2wa-proxy.onrender.com/1.2.3.4")
+        val wrapped = IOException("Edge failover failed", unknownHost)
+
+        for (err in listOf(unknownHost, connectEx, timeoutEx, wrapped)) {
+            val mapped = resolveFriendlyNetworkError(context, err)
+            assertEquals(expectedFriendly, mapped)
+            val workerMsg = PackConversionWorker.resolveTelegramErrorMessage(context, err)
+            assertEquals(expectedFriendly, workerMsg)
+            assertFalse(workerMsg.contains("tg2wa-proxy.onrender.com"))
+        }
+
+        // Non-network errors are preserved as-is
+        val nonNetwork = IllegalStateException("Unexpected parser bug")
+        assertEquals(null, resolveFriendlyNetworkError(context, nonNetwork))
+        assertEquals("Unexpected parser bug", PackConversionWorker.resolveTelegramErrorMessage(context, nonNetwork))
     }
 
     private fun createEngine(root: File): ConversionEngine {

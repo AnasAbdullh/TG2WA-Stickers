@@ -28,6 +28,8 @@ import com.tg2wa.stickers.domain.metadata.StickerResignValidator
 import com.tg2wa.stickers.domain.model.StickerFormat
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackSplitter
+import com.tg2wa.stickers.util.isNetworkAvailable
+import com.tg2wa.stickers.util.resolveFriendlyNetworkError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -114,6 +116,14 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
         if (packNameOrUrl == activeLoadPackName && _packDto.value != null) return
         activeLoadPackName = packNameOrUrl
         fetchJob?.cancel()
+        if (!isNetworkAvailable(app)) {
+            _isLoadingPack.value = false
+            _selectedIndices.value = emptySet()
+            _items.value = emptyList()
+            _packDto.value = null
+            _loadError.value = app.getString(R.string.error_no_internet)
+            return
+        }
         fetchJob = viewModelScope.launch {
             _isLoadingPack.value = true
             _loadError.value = null
@@ -161,10 +171,13 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
                 },
                 onFailure = { err ->
                     _isLoadingPack.value = false
-                    _loadError.value = if (err is InvalidStickerPackException) {
-                        app.getString(R.string.error_invalid_sticker_pack)
-                    } else {
-                        err.message ?: app.getString(R.string.tg_preview_load_failed)
+                    _loadError.value = when {
+                        err is InvalidStickerPackException ->
+                            app.getString(R.string.error_invalid_sticker_pack)
+                        else ->
+                            resolveFriendlyNetworkError(app, err)
+                                ?: err.message
+                                ?: app.getString(R.string.tg_preview_load_failed)
                     }
                 }
             )
@@ -263,7 +276,16 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
         onPackCreated: (String) -> Unit
     ) {
         val dto = _packDto.value ?: return
-        val picked = selectedItems.value.filter { it.downloadedFile != null }
+        val selected = selectedItems.value
+        val picked = selected.filter { it.downloadedFile != null }
+        if (selected.isNotEmpty() && picked.isEmpty()) {
+            val stillDownloading = selected.any { it.isDownloading }
+            _feedbackMessage.value = app.getString(
+                if (stillDownloading) R.string.tg_preview_still_downloading
+                else R.string.tg_preview_download_failed
+            )
+            return
+        }
         val validation = StickerResignValidator.validateSelection(
             selectedIsAnimatedFlags = picked.map { it.isAnimated },
             mode = ResignDestinationMode.NEW_PACK
@@ -271,8 +293,9 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
         if (validation is ResignValidationResult.Invalid) {
             _feedbackMessage.value = when (validation.reason) {
                 ResignInvalidReason.MIXED_TYPES -> app.getString(R.string.vault_mixed_type_error)
-                ResignInvalidReason.TOO_FEW_FOR_NEW_PACK -> app.getString(R.string.vault_min_3_helper)
-                else -> app.getString(R.string.local_no_supported_files)
+                ResignInvalidReason.TOO_FEW_FOR_NEW_PACK,
+                ResignInvalidReason.EMPTY_SELECTION -> app.getString(R.string.vault_min_3_helper)
+                else -> app.getString(R.string.tg_preview_download_failed)
             }
             return
         }
@@ -308,7 +331,16 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
         targetPack: StickerPack,
         onAppended: (String) -> Unit
     ) {
-        val picked = selectedItems.value.filter { it.downloadedFile != null }
+        val selected = selectedItems.value
+        val picked = selected.filter { it.downloadedFile != null }
+        if (selected.isNotEmpty() && picked.isEmpty()) {
+            val stillDownloading = selected.any { it.isDownloading }
+            _feedbackMessage.value = app.getString(
+                if (stillDownloading) R.string.tg_preview_still_downloading
+                else R.string.tg_preview_download_failed
+            )
+            return
+        }
         val summary = ExistingPackSummary(
             identifier = targetPack.identifier,
             name = targetPack.name,

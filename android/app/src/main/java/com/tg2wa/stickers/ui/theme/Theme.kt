@@ -3,6 +3,8 @@ package com.tg2wa.stickers.ui.theme
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -77,6 +79,30 @@ val MaterialTheme.oceanicColors: OceanicColors
     @Composable
     get() = LocalOceanicColors.current
 
+@Composable
+fun oceanicSwitchColors(): SwitchColors {
+    val oceanic = MaterialTheme.oceanicColors
+    return if (oceanic.isDark) {
+        SwitchDefaults.colors(
+            checkedThumbColor = Color(0xFF07131C),
+            checkedTrackColor = oceanic.mint,
+            checkedBorderColor = oceanic.mint,
+            uncheckedThumbColor = Color(0xFFE2EEF8),
+            uncheckedTrackColor = Color(0xFF1E3244),
+            uncheckedBorderColor = Color(0xFF5682A3)
+        )
+    } else {
+        SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = oceanic.mint,
+            checkedBorderColor = oceanic.mint,
+            uncheckedThumbColor = Color(0xFF475569),
+            uncheckedTrackColor = Color(0xFFCBD5E1),
+            uncheckedBorderColor = Color(0xFF64748B)
+        )
+    }
+}
+
 private val OceanicDarkColorScheme = darkColorScheme(
     primary = OceanicDarkPalette.cyan,
     onPrimary = Color(0xFF052032),
@@ -126,9 +152,9 @@ private val OceanicLightColorScheme = lightColorScheme(
     surfaceContainerLow = OceanicLightPalette.surfaceInset,
     surfaceContainer = OceanicLightPalette.surface,
     surfaceContainerHigh = OceanicLightPalette.surfaceHigh,
-    surfaceContainerHighest = Color(0xFFE2E8F0),
-    outline = OceanicLightPalette.border,
-    outlineVariant = OceanicLightPalette.border,
+    surfaceContainerHighest = Color(0xFFCBD5E1),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFFCBD5E1),
     error = OceanicLightPalette.error,
     onError = Color.White
 )

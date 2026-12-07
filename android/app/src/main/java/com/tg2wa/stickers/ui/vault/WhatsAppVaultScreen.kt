@@ -105,6 +105,7 @@ import com.tg2wa.stickers.ui.common.MediaExportSheet
 import com.tg2wa.stickers.ui.common.StickerOutlineSelector
 import com.tg2wa.stickers.ui.home.OceanicCard
 import com.tg2wa.stickers.ui.theme.oceanicColors
+import com.tg2wa.stickers.ui.theme.oceanicSwitchColors
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1253,21 +1254,7 @@ private fun VaultResignBottomSheet(
                     Switch(
                         checked = deleteOriginals,
                         onCheckedChange = { if (!isBusy) deleteOriginals = it },
-                        colors = if (oceanic.isDark) {
-                            SwitchDefaults.colors(
-                                checkedThumbColor = Color(0xFF07131C),
-                                checkedTrackColor = oceanic.mint,
-                                checkedBorderColor = oceanic.mint,
-                                uncheckedThumbColor = Color(0xFFE2EEF8),
-                                uncheckedTrackColor = Color(0xFF1E3244),
-                                uncheckedBorderColor = Color(0xFF5682A3)
-                            )
-                        } else {
-                            SwitchDefaults.colors(
-                                checkedTrackColor = oceanic.mint,
-                                checkedBorderColor = oceanic.mint
-                            )
-                        }
+                        colors = oceanicSwitchColors()
                     )
                 }
             }

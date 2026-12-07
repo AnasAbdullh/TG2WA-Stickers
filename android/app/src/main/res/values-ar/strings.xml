@@ -341,4 +341,18 @@
     <string name="export_storage_permission_needed">يلزم إذن التخزين على أندرويد 8–9 لحفظ الوسائط في المعرض.</string>
     <string name="action_select_for_export">تحديد</string>
     <string name="action_done">تم</string>
+    <string name="tg_preview_still_downloading">لا يزال تنزيل الملصقات جارياً. يرجى الانتظار لحظة.</string>
+    <string name="tg_preview_download_failed">فشل تنزيل الملصقات. تحقق من اتصالك وحاول مرة أخرى.</string>
+
+    <!-- v1.4.0: Multi-pack concurrent imports, duplicate guard & strict validation -->
+    <string name="invalid_pack_link_inline">يرجى إدخال رابط حزمة ملصقات تيليجرام صحيح (مثل t.me/addstickers/...).</string>
+    <string name="import_already_in_progress">هذه الحزمة قيد الاستيراد بالفعل.</string>
+    <string name="existing_pack_dialog_title">الحزمة مستوردة مسبقاً</string>
+    <string name="existing_pack_dialog_message">الحزمة &quot;%1$s&quot; موجودة بالفعل في حزمي. هل تريد فتحها أم إعادة تحميلها من تيليجرام؟</string>
+    <string name="action_open_existing">فتح الحزمة الموجودة</string>
+    <string name="action_reimport_anyway">إعادة التحميل</string>
+    <string name="local_media_chooser_title">اختر صوراً أو مقاطع فيديو</string>
+    <string name="local_media_limit_reached">تم تحديد أول %1$d ملفاً (الحد الأقصى للاستيراد الواحد).</string>
+    <string name="active_imports_count">عمليات الاستيراد النشطة (%1$d)</string>
+    <string name="error_no_internet">لا يوجد اتصال بالإنترنت. يرجى التحقق من الشبكة والمحاولة مرة أخرى.</string>
 </resources>

@@ -77,6 +77,7 @@ import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.ui.theme.oceanicColors
+import com.tg2wa.stickers.ui.theme.oceanicSwitchColors
 import com.tg2wa.stickers.update.LatestReleaseInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -373,14 +374,7 @@ fun SettingsTab(
                                     Switch(
                                         checked = autoCrashReportingEnabled,
                                         onCheckedChange = onAutoCrashReportingChange,
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = if (oceanic.isDark) Color(0xFF07131C) else oceanic.onAccent,
-                                            checkedTrackColor = oceanic.mint,
-                                            checkedBorderColor = oceanic.mint,
-                                            uncheckedThumbColor = if (oceanic.isDark) Color(0xFFE2EEF8) else Color(0xFF64748B),
-                                            uncheckedTrackColor = if (oceanic.isDark) Color(0xFF1E3244) else Color(0xFFE2E8F0),
-                                            uncheckedBorderColor = if (oceanic.isDark) Color(0xFF5682A3) else Color(0xFF94A3B8)
-                                        )
+                                        colors = oceanicSwitchColors()
                                     )
                                 }
                             )
@@ -400,14 +394,7 @@ fun SettingsTab(
                                     Switch(
                                         checked = developerNoticesEnabled,
                                         onCheckedChange = onDeveloperNoticesChange,
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = if (oceanic.isDark) Color(0xFF07131C) else oceanic.onAccent,
-                                            checkedTrackColor = oceanic.mint,
-                                            checkedBorderColor = oceanic.mint,
-                                            uncheckedThumbColor = if (oceanic.isDark) Color(0xFFE2EEF8) else Color(0xFF64748B),
-                                            uncheckedTrackColor = if (oceanic.isDark) Color(0xFF1E3244) else Color(0xFFE2E8F0),
-                                            uncheckedBorderColor = if (oceanic.isDark) Color(0xFF5682A3) else Color(0xFF94A3B8)
-                                        )
+                                        colors = oceanicSwitchColors()
                                     )
                                 }
                             )

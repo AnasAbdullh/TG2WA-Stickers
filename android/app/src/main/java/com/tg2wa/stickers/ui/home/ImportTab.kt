@@ -88,7 +88,8 @@ import java.util.Locale
 @Composable
 fun ImportTab(
     inputText: String,
-    conversionProgress: ConversionProgress,
+    inputError: String? = null,
+    activeImports: List<ConversionProgress>,
     recentPackGroups: List<PackGroupUiModel>,
     savedTelegramPacks: List<SavedTelegramPackRecord>,
     bannerUpdate: LatestReleaseInfo? = null,
@@ -101,7 +102,7 @@ fun ImportTab(
     onPasteClick: () -> Unit,
     onImportClick: () -> Unit,
     onPreviewInputClick: () -> Unit,
-    onCancelConversion: () -> Unit,
+    onCancelImport: (String?) -> Unit,
     onCreateFromDeviceClick: () -> Unit,
     onOpenVaultClick: () -> Unit,
     onOpenSavedTelegramPack: (SavedTelegramPackRecord) -> Unit,
@@ -203,12 +204,13 @@ fun ImportTab(
             item(key = "telegram_link_card") {
                 TelegramLinkCard(
                     inputText = inputText,
-                    conversionProgress = conversionProgress,
+                    inputError = inputError,
+                    activeImports = activeImports,
                     onInputChange = onInputChange,
                     onPasteClick = onPasteClick,
                     onImportClick = onImportClick,
                     onPreviewClick = onPreviewInputClick,
-                    onCancelConversion = onCancelConversion
+                    onCancelImport = onCancelImport
                 )
             }
 
@@ -492,12 +494,13 @@ private fun RemoteNoticeBannerCard(
 @Composable
 private fun TelegramLinkCard(
     inputText: String,
-    conversionProgress: ConversionProgress,
+    inputError: String?,
+    activeImports: List<ConversionProgress>,
     onInputChange: (String) -> Unit,
     onPasteClick: () -> Unit,
     onImportClick: () -> Unit,
     onPreviewClick: () -> Unit,
-    onCancelConversion: () -> Unit
+    onCancelImport: (String?) -> Unit
 ) {
     val oceanic = MaterialTheme.oceanicColors
 
@@ -526,15 +529,28 @@ private fun TelegramLinkCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 },
+                isError = !inputError.isNullOrBlank(),
+                supportingText = inputError?.let { errorText ->
+                    {
+                        Text(
+                            text = errorText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = oceanic.surfaceInset,
                     unfocusedContainerColor = oceanic.surfaceInset,
+                    errorContainerColor = oceanic.surfaceInset,
                     focusedBorderColor = oceanic.cyan,
                     unfocusedBorderColor = oceanic.border,
+                    errorBorderColor = MaterialTheme.colorScheme.error,
                     focusedLabelColor = oceanic.cyan,
-                    unfocusedLabelColor = oceanic.textMuted
+                    unfocusedLabelColor = oceanic.textMuted,
+                    errorLabelColor = MaterialTheme.colorScheme.error
                 ),
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -624,68 +640,94 @@ private fun TelegramLinkCard(
                 }
             }
 
-            if (conversionProgress.isRunning) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = oceanic.surfaceInset,
-                    border = BorderStroke(1.dp, oceanic.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = conversionProgress.message.ifBlank {
-                                    stringResource(R.string.progress_preparing)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = oceanic.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = onCancelConversion,
-                                modifier = Modifier.size(24.dp)
+            if (activeImports.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (activeImports.size > 1) {
+                        Text(
+                            text = stringResource(R.string.active_imports_count, activeImports.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = oceanic.cyan,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    activeImports.forEach { item ->
+                        androidx.compose.runtime.key(item.workId ?: item.packName) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = oceanic.surfaceInset,
+                                border = BorderStroke(1.dp, oceanic.border),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.action_cancel),
-                                    tint = oceanic.textMuted,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val headerLabel = item.packTitle.ifBlank { item.packName }
+                                            if (headerLabel.isNotBlank()) {
+                                                Text(
+                                                    text = headerLabel,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = oceanic.cyan,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Text(
+                                                text = item.message.ifBlank {
+                                                    stringResource(R.string.progress_preparing)
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = oceanic.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onCancelImport(item.workId) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = stringResource(R.string.action_cancel),
+                                                tint = oceanic.textMuted,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    if (item.total > 0 &&
+                                        (item.stage == ConversionStage.DOWNLOADING ||
+                                            item.stage == ConversionStage.CONVERTING)
+                                    ) {
+                                        val ratio = (item.current.toFloat() / item.total)
+                                            .coerceIn(0f, 1f)
+                                        LinearProgressIndicator(
+                                            progress = { ratio },
+                                            color = oceanic.cyan,
+                                            trackColor = oceanic.border,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(5.dp)
+                                                .clip(RoundedCornerShape(50))
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            color = oceanic.cyan,
+                                            trackColor = oceanic.border,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(5.dp)
+                                                .clip(RoundedCornerShape(50))
+                                        )
+                                    }
+                                }
                             }
-                        }
-                        if (conversionProgress.total > 0 &&
-                            (conversionProgress.stage == ConversionStage.DOWNLOADING ||
-                                conversionProgress.stage == ConversionStage.CONVERTING)
-                        ) {
-                            val ratio = (conversionProgress.current.toFloat() / conversionProgress.total)
-                                .coerceIn(0f, 1f)
-                            LinearProgressIndicator(
-                                progress = { ratio },
-                                color = oceanic.cyan,
-                                trackColor = oceanic.border,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(50))
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                color = oceanic.cyan,
-                                trackColor = oceanic.border,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(50))
-                            )
                         }
                     }
                 }

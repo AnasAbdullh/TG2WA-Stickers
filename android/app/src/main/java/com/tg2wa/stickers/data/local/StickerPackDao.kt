@@ -54,7 +54,7 @@ interface StickerPackDao {
     @Query("SELECT * FROM sticker_packs ORDER BY createdAt DESC")
     fun getAllPackEntities(): List<StickerPackEntity>
 
-    @Query("SELECT * FROM sticker_packs WHERE sourceTelegramName = :sourceTelegramName")
+    @Query("SELECT * FROM sticker_packs WHERE LOWER(sourceTelegramName) = LOWER(:sourceTelegramName)")
     fun getPackEntitiesBySourceTelegramName(sourceTelegramName: String): List<StickerPackEntity>
 
     @Transaction
@@ -133,10 +133,10 @@ interface StickerPackDao {
     @Query("DELETE FROM sticker_packs WHERE identifier = :identifier")
     suspend fun deletePackByIdentifier(identifier: String)
 
-    @Query("SELECT identifier FROM sticker_packs WHERE sourceTelegramName = :sourceTelegramName")
+    @Query("SELECT identifier FROM sticker_packs WHERE LOWER(sourceTelegramName) = LOWER(:sourceTelegramName)")
     suspend fun getIdentifiersBySourceTelegramName(sourceTelegramName: String): List<String>
 
-    @Query("DELETE FROM sticker_packs WHERE sourceTelegramName = :sourceTelegramName")
+    @Query("DELETE FROM sticker_packs WHERE LOWER(sourceTelegramName) = LOWER(:sourceTelegramName)")
     suspend fun deletePacksBySourceTelegramName(sourceTelegramName: String)
 
     @Transaction

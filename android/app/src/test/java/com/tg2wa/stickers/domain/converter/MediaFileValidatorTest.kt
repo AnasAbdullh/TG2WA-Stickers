@@ -80,6 +80,20 @@ class MediaFileValidatorTest {
 
         val validGifHeader = "GIF89a\u0001\u0000\u0001\u0000".toByteArray(Charsets.US_ASCII)
         assertTrue(MediaFileValidator.isValidImageOrStickerBytes(validGifHeader))
+
+        val validTgs = File(tempFolder.root, "anim.tgs").apply {
+            writeBytes(byteArrayOf(0x1F, 0x8B.toByte(), 0x08, 0x00, 0x01, 0x02))
+        }
+        assertTrue(MediaFileValidator.isValidTgsBytes(validTgs.readBytes()))
+        assertTrue(MediaFileValidator.isValidTelegramOrStickerFile(validTgs))
+        assertTrue(MediaFileValidator.isValidSupportedMedia(context, Uri.fromFile(validTgs)))
+
+        val validWebm = File(tempFolder.root, "video.webm").apply {
+            writeBytes(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x01, 0x02))
+        }
+        assertTrue(MediaFileValidator.isValidWebmBytes(validWebm.readBytes()))
+        assertTrue(MediaFileValidator.isValidTelegramOrStickerFile(validWebm))
+        assertTrue(MediaFileValidator.isValidSupportedMedia(context, Uri.fromFile(validWebm)))
     }
 
     @Test

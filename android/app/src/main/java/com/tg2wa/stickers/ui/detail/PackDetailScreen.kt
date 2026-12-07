@@ -103,6 +103,7 @@ import com.tg2wa.stickers.ui.common.MediaExportSheet
 import com.tg2wa.stickers.ui.common.WhatsAppExportController
 import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
 import com.tg2wa.stickers.ui.theme.oceanicColors
+import com.tg2wa.stickers.ui.theme.oceanicSwitchColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1015,25 +1016,10 @@ fun PackDetailScreen(
                             color = oceanic.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
-                        val resignSwitchColors = if (oceanic.isDark) {
-                            SwitchDefaults.colors(
-                                checkedThumbColor = Color(0xFF07131C),
-                                checkedTrackColor = oceanic.mint,
-                                checkedBorderColor = oceanic.mint,
-                                uncheckedThumbColor = Color(0xFFE2EEF8),
-                                uncheckedTrackColor = Color(0xFF1E3244),
-                                uncheckedBorderColor = Color(0xFF5682A3)
-                            )
-                        } else {
-                            SwitchDefaults.colors(
-                                checkedTrackColor = oceanic.mint,
-                                checkedBorderColor = oceanic.mint
-                            )
-                        }
                         Switch(
                             checked = replaceOldPack,
                             onCheckedChange = { if (!isResigning) replaceOldPack = it },
-                            colors = resignSwitchColors
+                            colors = oceanicSwitchColors()
                         )
                     }
                     if (relatedPacks.size > 1) {
@@ -1051,21 +1037,7 @@ fun PackDetailScreen(
                             Switch(
                                 checked = applyToAllParts,
                                 onCheckedChange = { if (!isResigning) applyToAllParts = it },
-                                colors = if (oceanic.isDark) {
-                                    SwitchDefaults.colors(
-                                        checkedThumbColor = Color(0xFF07131C),
-                                        checkedTrackColor = oceanic.mint,
-                                        checkedBorderColor = oceanic.mint,
-                                        uncheckedThumbColor = Color(0xFFE2EEF8),
-                                        uncheckedTrackColor = Color(0xFF1E3244),
-                                        uncheckedBorderColor = Color(0xFF5682A3)
-                                    )
-                                } else {
-                                    SwitchDefaults.colors(
-                                        checkedTrackColor = oceanic.mint,
-                                        checkedBorderColor = oceanic.mint
-                                    )
-                                }
+                                colors = oceanicSwitchColors()
                             )
                         }
                     }

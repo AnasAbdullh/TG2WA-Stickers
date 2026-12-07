@@ -12,20 +12,23 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.arthenica.ffmpegkit.FFmpegKit
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.SavedTelegramPackRecord
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.data.remote.InvalidStickerPackException
+import com.tg2wa.stickers.domain.converter.ConversionSemaphore
 import com.tg2wa.stickers.domain.converter.LocalMediaClassifier
 import com.tg2wa.stickers.domain.converter.LocalMediaInput
 import com.tg2wa.stickers.domain.converter.LocalMediaKind
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.reporting.CrashReportManager
+import com.tg2wa.stickers.util.isNetworkAvailable
+import com.tg2wa.stickers.util.resolveFriendlyNetworkError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
@@ -37,9 +40,10 @@ class PackConversionWorker(
     private val lastProgressUpdateMs = AtomicLong(0L)
 
     override suspend fun doWork(): Result {
+        val ownerId = id.toString()
         val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
             if (cause != null) {
-                runCatching { FFmpegKit.cancel() }
+                ConversionSemaphore.cancelOwner(ownerId)
             }
         }
         return try {
@@ -66,9 +70,18 @@ class PackConversionWorker(
             .ifEmpty { app.container.proxySettings.getCustomProxyBaseUrl().orEmpty() }
         val botToken = app.container.proxySettings.getCustomBotToken()
         CrashReportManager.recordDiagnostic("Worker start (mode=TELEGRAM)")
+        if (!isNetworkAvailable(applicationContext)) {
+            CrashReportManager.recordDiagnostic("Worker aborted (mode=TELEGRAM, offline)")
+            return Result.failure(
+                workDataOf(
+                    KEY_STAGE to ConversionStage.FAILED.name,
+                    KEY_ERROR to applicationContext.getString(R.string.error_no_internet)
+                )
+            )
+        }
 
         ensureNotificationChannel()
-        val notificationId = NOTIFICATION_ID_BASE + (id.hashCode() and 0x0FFF)
+        val notificationId = workerNotificationId(id)
         runCatching {
             setForeground(
                 createForegroundInfo(
@@ -129,6 +142,7 @@ class PackConversionWorker(
                 botToken = botToken,
                 publisher = defaultPublisher,
                 injectExifMetadata = true,
+                ownerId = id.toString(),
                 onDownloadProgress = { done, total ->
                     updateProgressThrottled(
                         force = done >= total,
@@ -200,7 +214,7 @@ class PackConversionWorker(
             Result.failure(
                 workDataOf(
                     KEY_STAGE to ConversionStage.FAILED.name,
-                    KEY_ERROR to (t.message ?: applicationContext.getString(R.string.worker_conversion_failed))
+                    KEY_ERROR to resolveTelegramErrorMessage(applicationContext, t)
                 )
             )
         } finally {
@@ -229,7 +243,7 @@ class PackConversionWorker(
         val app = applicationContext as TG2WAApplication
         val repository = app.container.repository
         ensureNotificationChannel()
-        val notificationId = NOTIFICATION_ID_BASE + (id.hashCode() and 0x0FFF)
+        val notificationId = workerNotificationId(id)
         cleanupStaleTempDirs()
 
         var completedSuccessfully = false
@@ -268,6 +282,7 @@ class PackConversionWorker(
                 localInputs = inputs,
                 publisher = defaultPublisher,
                 injectExifMetadata = true,
+                ownerId = id.toString(),
                 onConvertProgress = { done, total ->
                     updateProgressThrottled(
                         force = done >= total,
@@ -313,14 +328,6 @@ class PackConversionWorker(
         } catch (ce: CancellationException) {
             shouldCleanupLocalDir = false
             throw ce
-        } catch (t: InvalidStickerPackException) {
-            CrashReportManager.recordDiagnostic("Worker aborted (mode=TELEGRAM, invalid_pack=${t.errorCode})")
-            Result.failure(
-                workDataOf(
-                    KEY_STAGE to ConversionStage.FAILED.name,
-                    KEY_ERROR to applicationContext.getString(R.string.error_invalid_sticker_pack)
-                )
-            )
         } catch (t: Throwable) {
             CrashReportManager.recordDiagnostic("Worker failed (mode=LOCAL, error=${t.javaClass.simpleName})")
             if (CrashReportManager.isReportableError(t)) {
@@ -329,7 +336,7 @@ class PackConversionWorker(
             Result.failure(
                 workDataOf(
                     KEY_STAGE to ConversionStage.FAILED.name,
-                    KEY_ERROR to (t.message ?: applicationContext.getString(R.string.worker_conversion_failed))
+                    KEY_ERROR to resolveTelegramErrorMessage(applicationContext, t)
                 )
             )
         } finally {
@@ -456,9 +463,25 @@ class PackConversionWorker(
 
     companion object {
         const val TAG_CONVERSION = "tg2wa_conversion"
+        const val TAG_TELEGRAM_IMPORT_ACTIVE = "tg_import_active"
+        const val TAG_LOCAL_IMPORT_ACTIVE = "local_import_active"
         const val UNIQUE_CONVERSION_WORK_NAME = "tg2wa_conversion_queue"
+        const val UNIQUE_LOCAL_CONVERSION_WORK_NAME = "tg2wa_local_conversion_queue"
+        private const val TELEGRAM_WORK_PREFIX = "tg_import_"
         const val CHANNEL_ID = "tg2wa_conversion"
         const val NOTIFICATION_ID_BASE = 4100
+
+        fun telegramWorkName(packName: String): String =
+            "$TELEGRAM_WORK_PREFIX${packName.trim().lowercase(Locale.ROOT)}"
+
+        internal fun resolveTelegramErrorMessage(context: Context, throwable: Throwable): String {
+            return resolveFriendlyNetworkError(context, throwable)
+                ?: throwable.message
+                ?: context.getString(R.string.worker_conversion_failed)
+        }
+
+        internal fun workerNotificationId(workerId: UUID): Int =
+            NOTIFICATION_ID_BASE + ((workerId.hashCode() and 0x7FFF_FFFF) % 100_000) + 1
 
         const val KEY_PACK_INPUT = "pack_input"
         const val KEY_PROXY_URL = "proxy_url"
