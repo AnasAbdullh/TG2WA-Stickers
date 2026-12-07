@@ -73,11 +73,43 @@
     <string name="worker_converting">Converting %1$d/%2$d…</string>
     <string name="worker_validating">Validating WhatsApp pack limits…</string>
     <string name="worker_empty_pack">This Telegram pack has no stickers.</string>
+    <string name="error_invalid_sticker_pack">Sticker pack not found, deleted, or unsupported (custom emoji packs are not supported).</string>
     <string name="worker_conversion_complete">Conversion complete</string>
     <string name="worker_conversion_failed">Sticker pack conversion failed.</string>
     <string name="update_dialog_title">New Update Available</string>
     <string name="update_action_update">Update</string>
     <string name="update_action_ignore">Ignore</string>
+    <string name="banner_update_available">Update v%1$s available</string>
+    <string name="banner_action_view">View</string>
+    <string name="banner_action_open">Open</string>
+    <string name="banner_dismiss_desc">Dismiss</string>
+
+    <!-- Privacy Onboarding & Developer Notices -->
+    <string name="privacy_onboarding_title">Your Privacy Comes First</string>
+    <string name="privacy_onboarding_subtitle">TG2WA runs locally on your device. Optional features are always under your control.</string>
+    <string name="privacy_crash_reports_desc">Sends only crash stack traces &amp; device model on crashes — never stickers or personal data.</string>
+    <string name="developer_notices_title">Developer Announcements</string>
+    <string name="developer_notices_desc">Shows a dismissible top banner for server maintenance notices or important tips.</string>
+    <string name="privacy_updates_note">App update notifications remain active so you never miss important fixes.</string>
+    <string name="privacy_onboarding_continue">Continue</string>
+
+    <!-- WhatsApp Vault Sorting -->
+    <string name="vault_sort_newest_short">Newest</string>
+    <string name="vault_sort_oldest_short">Oldest</string>
+    <string name="vault_sort_signature_short">Signature</string>
+    <string name="vault_sort_newest">Newest first</string>
+    <string name="vault_sort_oldest">Oldest first</string>
+    <string name="vault_sort_signature">By signature</string>
+
+    <!-- Sticker Outline -->
+    <string name="outline_section_title">Outline</string>
+    <string name="outline_preset_none">None</string>
+    <string name="outline_preset_thin">Thin</string>
+    <string name="outline_preset_medium">Medium</string>
+    <string name="outline_preset_thick">Thick</string>
+    <string name="outline_color_white">White</string>
+    <string name="outline_color_black">Black</string>
+    <string name="outline_color_cyan">Cyan</string>
     <string name="update_no_changelog">Bug fixes and performance improvements.</string>
     <string name="update_check_button">Check for Updates</string>
     <string name="update_checking">Checking…</string>
@@ -100,6 +132,7 @@
     <string name="action_create_from_local">Create from Local Files</string>
     <string name="local_pack_default_title">Custom Stickers</string>
     <string name="local_no_supported_files">No supported images or videos selected.</string>
+    <string name="error_invalid_or_corrupted_media">Invalid or corrupted file: actual file format does not match a real image or video.</string>
     <string name="local_importing_files">Preparing local files…</string>
     <string name="bot_token_label">Custom Bot Token (Optional)</string>
     <string name="bot_token_hint">123456789:ABCdef…</string>

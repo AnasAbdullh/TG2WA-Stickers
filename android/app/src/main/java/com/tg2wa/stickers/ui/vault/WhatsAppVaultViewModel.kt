@@ -8,14 +8,17 @@ import androidx.lifecycle.viewModelScope
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.data.repository.ReSignStickerInput
+import com.tg2wa.stickers.domain.converter.MediaFileValidator
 import com.tg2wa.stickers.domain.export.ExportableStickerSource
 import com.tg2wa.stickers.domain.export.MediaExportFormat
+import com.tg2wa.stickers.domain.export.StickerOutlineConfig
 import com.tg2wa.stickers.domain.metadata.ExistingPackSummary
 import com.tg2wa.stickers.domain.metadata.ResignDestinationMode
 import com.tg2wa.stickers.domain.metadata.ResignInvalidReason
 import com.tg2wa.stickers.domain.metadata.ResignValidationResult
 import com.tg2wa.stickers.domain.metadata.StickerResignValidator
 import com.tg2wa.stickers.domain.model.StickerPack
+import com.tg2wa.stickers.domain.vault.VaultSortOrder
 import com.tg2wa.stickers.domain.vault.VaultStickerItem
 import com.tg2wa.stickers.domain.vault.VaultStickerScanner
 import kotlinx.coroutines.Dispatchers
@@ -79,12 +82,20 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
     private val _filter = MutableStateFlow(VaultTypeFilter.ALL)
     val filter: StateFlow<VaultTypeFilter> = _filter.asStateFlow()
 
-    val filteredItems: StateFlow<List<VaultStickerItem>> = combine(_allItems, _filter) { items, f ->
-        when (f) {
+    private val _sortOrder = MutableStateFlow(VaultSortOrder.NEWEST)
+    val sortOrder: StateFlow<VaultSortOrder> = _sortOrder.asStateFlow()
+
+    val filteredItems: StateFlow<List<VaultStickerItem>> = combine(
+        _allItems,
+        _filter,
+        _sortOrder
+    ) { items, f, sort ->
+        val filtered = when (f) {
             VaultTypeFilter.ALL -> items
             VaultTypeFilter.ANIMATED -> items.filter { it.isAnimated }
             VaultTypeFilter.STATIC -> items.filter { !it.isAnimated }
         }
+        VaultStickerScanner.sortItems(filtered, sort)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val hasAnyItems: StateFlow<Boolean> = _allItems.map { it.isNotEmpty() }
@@ -197,10 +208,21 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
         if (uris.isEmpty() || _isScanning.value) return
         viewModelScope.launch {
             _isScanning.value = true
-            _selectionState.value = VaultSelectionState()
             try {
+                val validUris = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    uris.filter { MediaFileValidator.isValidImageOrSticker(app, it) }
+                }
+                if (validUris.isEmpty()) {
+                    _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
+                    return@launch
+                }
+                if (validUris.size < uris.size) {
+                    _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
+                }
+
+                _selectionState.value = VaultSelectionState()
                 vaultCacheDir.deleteRecursively()
-                val items = VaultStickerScanner.scanPickedUris(app, uris, vaultCacheDir)
+                val items = VaultStickerScanner.scanPickedUris(app, validUris, vaultCacheDir)
                 _allItems.value = items
                 if (items.isEmpty()) {
                     _feedbackMessage.value = app.getString(R.string.vault_empty_folder)
@@ -213,6 +235,10 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
 
     fun setFilter(filter: VaultTypeFilter) {
         _filter.value = filter
+    }
+
+    fun setSortOrder(order: VaultSortOrder) {
+        _sortOrder.value = order
     }
 
     fun enterSelectionMode(initialItem: VaultStickerItem? = null) {
@@ -268,6 +294,7 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
         packTitle: String,
         publisher: String,
         deleteOriginals: Boolean,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
         onPackCreated: (String) -> Unit
     ) {
         val picked = activeActionItems.value
@@ -290,7 +317,8 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                 val result = repository.createReSignedPacksFromWebpFiles(
                     packTitle = packTitle,
                     publisher = publisher,
-                    inputs = inputs
+                    inputs = inputs,
+                    outlineConfig = outlineConfig
                 )
                 result.fold(
                     onSuccess = { created ->
@@ -304,9 +332,8 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                                 if (delOutcome.failedCount > 0) {
                                     msg = app.getString(R.string.vault_saf_delete_partial_warn)
                                 }
-                                if (delOutcome.deletedCount > 0) {
-                                    val deletedUriSet = uris.take(delOutcome.deletedCount).toSet()
-                                    _allItems.value = _allItems.value.filterNot { it.sourceUri in deletedUriSet }
+                                if (delOutcome.deletedUris.isNotEmpty()) {
+                                    _allItems.value = _allItems.value.filterNot { it.sourceUri in delOutcome.deletedUris }
                                 }
                             }
                         }
@@ -330,6 +357,7 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
     fun appendToExistingPack(
         targetPack: StickerPack,
         deleteOriginals: Boolean,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
         onAppended: (String) -> Unit
     ) {
         val picked = activeActionItems.value
@@ -359,7 +387,8 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                 }
                 val result = repository.appendStickersToExistingPack(
                     packIdentifier = targetPack.identifier,
-                    inputs = inputs
+                    inputs = inputs,
+                    outlineConfig = outlineConfig
                 )
                 result.fold(
                     onSuccess = {
@@ -372,6 +401,9 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                                 }
                                 if (delOutcome.failedCount > 0) {
                                     msg = app.getString(R.string.vault_saf_delete_partial_warn)
+                                }
+                                if (delOutcome.deletedUris.isNotEmpty()) {
+                                    _allItems.value = _allItems.value.filterNot { it.sourceUri in delOutcome.deletedUris }
                                 }
                             }
                         }
@@ -392,7 +424,11 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun exportSelectedMedia(format: MediaExportFormat, onFinished: () -> Unit) {
+    fun exportSelectedMedia(
+        format: MediaExportFormat,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
+        onFinished: () -> Unit
+    ) {
         val picked = activeActionItems.value
         if (picked.isEmpty() || _isExportingMedia.value) return
         viewModelScope.launch {
@@ -407,7 +443,11 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                         isAnimated = item.isAnimated
                     )
                 }
-                val res = mediaExporter.exportBatch(sources, format) { done, total ->
+                val res = mediaExporter.exportBatch(
+                    sources = sources,
+                    format = format,
+                    outlineConfig = outlineConfig
+                ) { done, total ->
                     _exportProgress.value = done to total
                 }
                 res.fold(
@@ -432,8 +472,12 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                         }
                         onFinished()
                     },
-                    onFailure = {
-                        _feedbackMessage.value = app.getString(R.string.export_failed_toast)
+                    onFailure = { err ->
+                        _feedbackMessage.value = if (err is SecurityException) {
+                            app.getString(R.string.export_storage_permission_needed)
+                        } else {
+                            app.getString(R.string.export_failed_toast)
+                        }
                     }
                 )
             } finally {

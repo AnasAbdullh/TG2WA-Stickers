@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../src/index.js";
+import worker, { createFetchHandler } from "../src/index.js";
 
 test("rejects invalid pack name with 400", async () => {
   const req = new Request("https://proxy.example/api/pack?name=bad-name!");
@@ -53,19 +53,28 @@ test("proxies pack metadata without exposing bot token", async () => {
   }
 });
 
-test("forwards Telegram 400/404 as STICKER_SET_NOT_FOUND", async () => {
+test("classifies Telegram 400/404/STICKERSET_INVALID as HTTP 404 and passes AbortSignal timeouts", async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: STICKERSET_INVALID" }), {
-      status: 400,
-    });
+  let sawAbortSignal = false;
+  globalThis.fetch = async (_url, init) => {
+    sawAbortSignal = init?.signal instanceof AbortSignal;
+    return new Response(
+      JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: STICKERSET_INVALID" }),
+      { status: 400 }
+    );
+  };
 
   try {
     const req = new Request("https://proxy.example/api/pack?name=NonExistentPack");
     const res = await worker.fetch(req, { TELEGRAM_BOT_TOKEN: "123456:SECRET" });
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 404);
+    assert.equal(sawAbortSignal, true);
     const json = await res.json();
-    assert.deepEqual(json, { error: "STICKER_SET_NOT_FOUND" });
+    assert.deepEqual(json, {
+      ok: false,
+      code: "STICKERSET_INVALID",
+      error: "Sticker pack not found, deleted, or unsupported.",
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -220,6 +229,139 @@ test("infers .tgs content type cleanly", async () => {
     );
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("Content-Type"), "application/x-tgsticker");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("POST /api/report-error validates APP_CLIENT_KEY, sanitizes, rate-limits, and forwards to Telegram", async () => {
+  const originalFetch = globalThis.fetch;
+  let fakeNow = 10_000_000;
+  const forwarded = [];
+
+  globalThis.fetch = async (url, init) => {
+    forwarded.push({ url: String(url), init });
+    assert.ok(init?.signal instanceof AbortSignal, "expected AbortSignal timeout on sendMessage");
+    return new Response(JSON.stringify({ ok: true, result: { message_id: forwarded.length } }), {
+      status: 200,
+    });
+  };
+
+  try {
+    const handler = createFetchHandler(() => fakeNow);
+    const env = {
+      TELEGRAM_BOT_TOKEN: "999:WORKER_TOKEN",
+      ADMIN_CHAT_ID: "-10012345",
+      APP_CLIENT_KEY: "app_key_123",
+    };
+
+    // GET on /api/report-error -> 405
+    const getRes = await handler(
+      new Request("https://proxy.example/api/report-error", { method: "GET" }),
+      env
+    );
+    assert.equal(getRes.status, 405);
+
+    // Missing/wrong client key -> 401
+    const unauthRes = await handler(
+      new Request("https://proxy.example/api/report-error", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userMessage: "Help" }),
+      }),
+      env
+    );
+    assert.equal(unauthRes.status, 401);
+
+    // X-App-Key is accepted alongside X-TG2WA-Key; empty report -> 400
+    const emptyRes = await handler(
+      new Request("https://proxy.example/api/report-error", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-App-Key": "app_key_123" },
+        body: JSON.stringify({ userMessage: "   " }),
+      }),
+      env
+    );
+    assert.equal(emptyRes.status, 400);
+
+    // 5 reports from same CF-Connecting-IP succeed, token is redacted, HTML escaped
+    for (let i = 0; i < 5; i += 1) {
+      const okRes = await handler(
+        new Request("https://proxy.example/api/report-error", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-TG2WA-Key": "app_key_123",
+            "CF-Connecting-IP": "1.2.3.4",
+          },
+          body: JSON.stringify({
+            type: "USER_ISSUE",
+            appVersion: "1.3.0",
+            deviceModel: "Pixel 8",
+            androidVersion: "14",
+            userMessage: `Issue #${i} <script> bot123456:SECRET_ABC_TOKEN_XYZ`,
+            stackTrace: "IllegalStateException at Test.kt:1",
+          }),
+        }),
+        env
+      );
+      assert.equal(okRes.status, 200);
+      assert.deepEqual(await okRes.json(), { ok: true });
+    }
+
+    assert.equal(forwarded.length, 5);
+    assert.ok(forwarded[0].url.includes("/bot999:WORKER_TOKEN/sendMessage"));
+    const payload = JSON.parse(forwarded[0].init.body);
+    assert.equal(payload.chat_id, "-10012345");
+    assert.equal(payload.parse_mode, "HTML");
+    assert.ok(payload.text.includes("&lt;script&gt;"));
+    assert.ok(!payload.text.includes("SECRET_ABC_TOKEN_XYZ"));
+
+    // 6th request within 1 hour -> 429
+    const limitedRes = await handler(
+      new Request("https://proxy.example/api/report-error", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-App-Key": "app_key_123",
+          "CF-Connecting-IP": "1.2.3.4",
+        },
+        body: JSON.stringify({ userMessage: "6th request" }),
+      }),
+      env
+    );
+    assert.equal(limitedRes.status, 429);
+
+    // Different IP still allowed
+    const otherIpRes = await handler(
+      new Request("https://proxy.example/api/report-error", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-App-Key": "app_key_123",
+          "CF-Connecting-IP": "5.6.7.8",
+        },
+        body: JSON.stringify({ userMessage: "Other IP" }),
+      }),
+      env
+    );
+    assert.equal(otherIpRes.status, 200);
+
+    // Missing ADMIN_CHAT_ID -> 500
+    fakeNow += 60 * 60 * 1000 + 1;
+    const unconfiguredRes = await handler(
+      new Request("https://proxy.example/api/report-error", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "1.2.3.4" },
+        body: JSON.stringify({ userMessage: "Hello" }),
+      }),
+      { TELEGRAM_BOT_TOKEN: "secret" }
+    );
+    assert.equal(unconfiguredRes.status, 500);
+    assert.deepEqual(await unconfiguredRes.json(), {
+      ok: false,
+      error: "Server reporting not configured",
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }

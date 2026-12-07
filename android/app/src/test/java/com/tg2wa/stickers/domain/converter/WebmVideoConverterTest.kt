@@ -160,10 +160,11 @@ class WebmVideoConverterTest {
 
         val result = converter.convert(input, output)
         assertTrue(result.isSuccess)
-        // 5 standard fails + 1 auto-decoder fail + 1 libvpx-vp9 extract + 1 lossless encode = 8 calls
-        assertEquals(8, calls.size)
-        assertFalse(calls[5].contains("libvpx-vp9"))
-        assertTrue(calls[6].contains("libvpx-vp9"))
+        // Decode error skips remaining 4 ladder steps and jumps straight to rescue:
+        // 1 standard fail + 1 auto-decoder fail + 1 libvpx-vp9 extract + 1 lossless encode = 4 calls
+        assertEquals(4, calls.size)
+        assertFalse(calls[1].contains("libvpx-vp9"))
+        assertTrue(calls[2].contains("libvpx-vp9"))
         assertTrue(WhatsAppValidationSpec.isValidAnimatedSticker(output))
     }
 

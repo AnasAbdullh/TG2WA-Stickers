@@ -8,11 +8,11 @@
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 
-**Native Android app (Jetpack Compose + Material 3) paired with a zero-dependency proxy that converts Telegram sticker & emoji packs locally on-device and exports them directly to WhatsApp & WhatsApp Business — zero ads, zero intermediary apps, VPN-free.**
+**Native Android app (Jetpack Compose + Material 3) paired with a stateless Node.js proxy & Telegram `.wastickers` bot that converts Telegram sticker & emoji packs locally on-device and exports them directly to WhatsApp & WhatsApp Business — zero ads, zero intermediary apps, VPN-free.**
 
 <p>
   <a href="https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️%20Download%20Latest%20APK-v1.1.0-25D366?style=for-the-badge" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/⬇️%20Download%20Latest%20APK-v1.3.0-25D366?style=for-the-badge" alt="Download Latest APK" />
   </a>
 </p>
 
@@ -26,8 +26,12 @@
 - **⚡ 100% On-Device Conversion & Auto-Rescue** — Local processing with `FFmpegKit`, `Lottie`, and `WorkManager`. Automatically rescues malformed/0×0 single-frame `.webm` stickers via lossless 2-frame alpha-delta encoding so no sticker gets silently dropped.
 - **🌐 VPN-Free & Zero-Config Proxy** — Pre-configured with a stateless Render proxy (`https://tg2wa-proxy.onrender.com`, customizable in Settings) plus a `System DNS → Cloudflare DoH → Google DoH` fallback chain. `TELEGRAM_BOT_TOKEN` never ships inside the APK.
 - **📦 Smart WhatsApp Splitting & Compliance** — Automatically separates static and animated stickers, enforces WhatsApp's `3–30` rule (e.g., `31 → 28 + 3`), and generates compliant `96×96` PNG tray icons (`≤ 48 KB`).
-- **🔔 Built-in Auto-Update Checker** — Checks GitHub Releases automatically on startup (with **Update** / **Ignore** options) and supports manual checks from Settings.
-- **🌍 Bilingual Material 3 UI** — Full **English & Arabic (RTL)** support, offline Room storage, and dual chooser support for **WhatsApp** & **WhatsApp Business**.
+- **🗂️ WhatsApp Vault & Re-Signer** — Browse local WhatsApp stickers, re-sign them into new or existing packs (with optional outline/stroke customization), and safely delete originals via SAF.
+- **🎞️ Media Export (PNG / GIF / MP4)** — Export any sticker or pack cleanly to your device Gallery as lossless transparent `.png`, animated `.gif`, or `.mp4`.
+- **💾 Full ZIP Backup & Restore** — Export and restore all saved sticker packs, stickers, and metadata in a single portable archive.
+- **🤖 Built-in Telegram `.wastickers` Bot** — Companion Render webhook bot for iPhone/cross-platform users (`bot.mjs`) generating `.wastickers` bundles on the fly.
+- **🔔 ABI-Aware Auto-Update Checker & Notices** — Checks GitHub Releases cleanly (`arm64-v8a` / `armeabi-v7a` matching), displays localized release notes, and supports dismissible remote banners.
+- **🌍 Bilingual Material 3 UI** — Full **English & Arabic (RTL)** support, dark oceanic theme, offline Room storage, and dual chooser support for **WhatsApp** & **WhatsApp Business**.
 
 ---
 
@@ -45,8 +49,10 @@
 ## 📥 Installation
 
 1. Go to [**Releases**](https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest).
-2. Download **`app-arm64-v8a-release.apk`** (optimized for modern 64-bit Android devices, ~25.8 MB).
-3. Install the APK, paste any `https://t.me/addstickers/...` or `https://t.me/addemoji/...` link, and tap **Import**.
+2. Download the APK matching your device architecture:
+   - **`TG2WA-Stickers-v1.3.0-arm64-v8a.apk`** (64-bit, recommended for modern Android devices)
+   - **`TG2WA-Stickers-v1.3.0-armeabi-v7a.apk`** (32-bit, for older ARM devices)
+3. Install the APK, paste any `https://t.me/addstickers/...` or `https://t.me/addemoji/...` link, or import images/videos directly from Gallery.
 
 ---
 
@@ -55,7 +61,7 @@
 ```text
 .
 ├── android/          # Native Kotlin Android app (Jetpack Compose, Room, WorkManager, FFmpegKit, Lottie)
-├── render-proxy/     # Zero-dependency Node.js HTTP proxy for Render (recommended)
+├── render-proxy/     # Node.js HTTP proxy & .wastickers Telegram bot for Render (recommended)
 └── worker/           # Stateless Cloudflare Worker proxy alternative
 
 
@@ -77,7 +83,7 @@ cd android
 
 ```
 
-### Signed Release APK (`arm64-v8a` + R8 Shrinking)
+### Signed Release APKs (`arm64-v8a` & `armeabi-v7a` + R8 Shrinking)
 
 1. Create `android/keystore.properties` *(gitignored)*:
 ```properties
@@ -91,7 +97,7 @@ keyPassword=YOUR_KEY_PASSWORD
 
 2. *(Optional)* Override the default proxy URL in `android/local.properties`:
 ```properties
-TG2WA_PROXY_BASE_URL=[https://your-proxy.onrender.com](https://your-proxy.onrender.com)
+TG2WA_PROXY_BASE_URL=https://your-proxy.onrender.com
 
 ```
 
@@ -103,19 +109,20 @@ TG2WA_PROXY_BASE_URL=[https://your-proxy.onrender.com](https://your-proxy.onrend
 ```
 
 
-Output: `android/app/build/outputs/apk/release/app-arm64-v8a-release.apk`
+Outputs in `android/app/build/outputs/apk/release/`: `app-arm64-v8a-release.apk` and `app-armeabi-v7a-release.apk`.
 
 ---
 
 ## ☁️ Deploying Your Own Proxy
 
-### Option A: Render (`render-proxy/` — Recommended, Zero Dependencies)
+### Option A: Render (`render-proxy/` — Recommended)
 
-1. Deploy `render-proxy/` as a Node Web Service (`node server.mjs`, health check `/health`) using `render-proxy/render.yaml`.
-2. Add `TELEGRAM_BOT_TOKEN` (from `@BotFather`) and optionally `APP_CLIENT_KEY` to Render Environment Variables.
+1. Deploy `render-proxy/` as a Node Web Service (`npm install`, start `node server.mjs`, health check `/health`) using `render-proxy/render.yaml`.
+2. Add `TELEGRAM_BOT_TOKEN` (from `@BotFather`) and optionally `APP_CLIENT_KEY`, `WEBHOOK_SECRET`, `WEBHOOK_URL`, `ADMIN_CHAT_ID`, and `GITHUB_TOKEN` to Render Environment Variables.
 3. Run tests locally:
 ```bash
 cd render-proxy
+npm install
 npm test
 
 ```

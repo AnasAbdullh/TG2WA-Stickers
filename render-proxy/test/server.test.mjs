@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { createRequestHandler } from "../server.mjs";
+import { createRequestHandler, getClientIp } from "../server.mjs";
 
 async function withServer(env, fetchImpl, fn, nowFn = () => Date.now()) {
   const server = http.createServer(createRequestHandler(env, fetchImpl, nowFn));
@@ -113,8 +113,11 @@ test("forwards Telegram 400/404, 401, and 429 cleanly", async () => {
 
   await withServer({ TELEGRAM_BOT_TOKEN: "secret" }, mockFetch, async (baseUrl) => {
     const notFound = await fetch(`${baseUrl}/api/pack?name=MissingPack`);
-    assert.equal(notFound.status, 400);
-    assert.equal((await notFound.json()).error, "STICKER_SET_NOT_FOUND");
+    assert.equal(notFound.status, 404);
+    const notFoundJson = await notFound.json();
+    assert.equal(notFoundJson.ok, false);
+    assert.equal(notFoundJson.code, "STICKERSET_INVALID");
+    assert.equal(notFoundJson.error, "Sticker pack not found, deleted, or unsupported.");
 
     const authErr = await fetch(`${baseUrl}/api/pack?name=AuthFail`);
     assert.equal(authErr.status, 502);
@@ -124,6 +127,49 @@ test("forwards Telegram 400/404, 401, and 429 cleanly", async () => {
     assert.equal(rateErr.status, 429);
     assert.equal(rateErr.headers.get("retry-after"), "15");
     assert.equal((await rateErr.json()).error, "RATE_LIMITED");
+  });
+});
+
+test("classifies STICKERSET_INVALID and unexpected errors safely without leaking token", async () => {
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (s.includes("BadStickerSet")) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error_code: 400,
+          description: "Bad Request: sticker set name invalid",
+        }),
+        { status: 400 }
+      );
+    }
+    if (s.includes("BoomPack")) {
+      throw new Error("request to https://api.telegram.org/bot999999:SECRET_LEAK_TOKEN/getStickerSet failed");
+    }
+    return new Response(
+      JSON.stringify({ ok: false, description: "STICKERSET_INVALID" }),
+      { status: 200 }
+    );
+  };
+
+  await withServer({ TELEGRAM_BOT_TOKEN: "999999:SECRET_LEAK_TOKEN" }, mockFetch, async (baseUrl) => {
+    const resInvalid = await fetch(`${baseUrl}/api/pack?name=BadStickerSet`);
+    assert.equal(resInvalid.status, 404);
+    const bodyInvalid = await resInvalid.json();
+    assert.equal(bodyInvalid.ok, false);
+    assert.equal(bodyInvalid.code, "STICKERSET_INVALID");
+
+    const resEmoji = await fetch(`${baseUrl}/api/pack?name=UnsupportedEmoji`);
+    assert.equal(resEmoji.status, 404);
+    assert.equal((await resEmoji.json()).code, "STICKERSET_INVALID");
+
+    const resBoom = await fetch(`${baseUrl}/api/pack?name=BoomPack`);
+    assert.equal(resBoom.status, 500);
+    const boomText = await resBoom.text();
+    assert.equal(boomText.includes("SECRET_LEAK_TOKEN"), false);
+    const boomJson = JSON.parse(boomText);
+    assert.equal(boomJson.ok, false);
+    assert.equal(boomJson.code, "INTERNAL_ERROR");
   });
 });
 
@@ -451,4 +497,209 @@ test("POST /api/report-error validates input, forwards escaped Telegram HTML, an
       assert.equal(upstreamErr.status, 502);
     }
   );
+});
+
+test("getClientIp ignores spoofed leftmost X-Forwarded-For entries", () => {
+  assert.equal(
+    getClientIp({
+      headers: { "x-forwarded-for": "9.9.9.9, 1.2.3.4" },
+      socket: { remoteAddress: "127.0.0.1" },
+    }),
+    "1.2.3.4"
+  );
+  assert.equal(
+    getClientIp({
+      headers: { "x-forwarded-for": "9.9.9.9, , 2.3.4.5 " },
+      socket: { remoteAddress: "127.0.0.1" },
+    }),
+    "2.3.4.5"
+  );
+  assert.equal(
+    getClientIp({
+      headers: {},
+      socket: { remoteAddress: "::ffff:127.0.0.1" },
+    }),
+    "::ffff:127.0.0.1"
+  );
+});
+
+test("/api/pack caches responses for 60s and passes AbortSignal timeouts upstream", async () => {
+  let fakeNow = 1_000_000;
+  let upstreamCalls = 0;
+
+  const mockFetch = async (_url, init) => {
+    upstreamCalls += 1;
+    assert.ok(init?.signal instanceof AbortSignal, "expected AbortSignal on upstream fetch");
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        result: {
+          name: "CachedPack",
+          title: "Cached Pack",
+          sticker_type: "regular",
+          stickers: [
+            {
+              file_id: "F1",
+              file_unique_id: "U1",
+              emoji: "🔥",
+              is_animated: false,
+              is_video: false,
+            },
+          ],
+        },
+      }),
+      { status: 200 }
+    );
+  };
+
+  await withServer(
+    { TELEGRAM_BOT_TOKEN: "secret" },
+    mockFetch,
+    async (baseUrl) => {
+      const res1 = await fetch(`${baseUrl}/api/pack?name=CachedPack`);
+      assert.equal(res1.status, 200);
+      assert.equal(upstreamCalls, 1);
+
+      // Case-insensitive cache hit within 60s window
+      fakeNow += 30_000;
+      const res2 = await fetch(`${baseUrl}/api/pack?name=cachedpack`);
+      assert.equal(res2.status, 200);
+      assert.equal((await res2.json()).title, "Cached Pack");
+      assert.equal(upstreamCalls, 1);
+
+      // Expired after 60s -> refetches upstream
+      fakeNow += 35_000;
+      const res3 = await fetch(`${baseUrl}/api/pack?name=CachedPack`);
+      assert.equal(res3.status, 200);
+      assert.equal(upstreamCalls, 2);
+    },
+    () => fakeNow
+  );
+});
+
+test("/api/pack and /api/file enforce per-IP rate limits despite spoofed XFF prefixes", async () => {
+  let fakeNow = 5_000_000;
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (s.includes("/getStickerSet")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: {
+            name: "RatePack",
+            title: "Rate Pack",
+            sticker_type: "regular",
+            stickers: [
+              { file_id: "F1", file_unique_id: "U1", emoji: "😀", is_animated: false, is_video: false },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/getFile")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { file_path: "stickers/f1.webp" } }),
+        { status: 200 }
+      );
+    }
+    return new Response(Buffer.from("webpdata"), { status: 200 });
+  };
+
+  await withServer(
+    { TELEGRAM_BOT_TOKEN: "secret" },
+    mockFetch,
+    async (baseUrl) => {
+      // 30 /api/pack requests succeed; spoofing leftmost IP cannot bypass rightmost IP
+      for (let i = 0; i < 30; i += 1) {
+        const res = await fetch(`${baseUrl}/api/pack?name=Pack${i}`, {
+          headers: { "X-Forwarded-For": `203.0.113.${i}, 10.20.30.40` },
+        });
+        assert.equal(res.status, 200);
+      }
+
+      const packBlocked = await fetch(`${baseUrl}/api/pack?name=Pack31`, {
+        headers: { "X-Forwarded-For": "198.51.100.99, 10.20.30.40" },
+      });
+      assert.equal(packBlocked.status, 429);
+
+      // Different rightmost IP succeeds
+      const otherPack = await fetch(`${baseUrl}/api/pack?name=PackOther`, {
+        headers: { "X-Forwarded-For": "10.20.30.41" },
+      });
+      assert.equal(otherPack.status, 200);
+
+      // 180 /api/file requests succeed from a client IP; 181st is rate limited
+      for (let i = 0; i < 180; i += 1) {
+        const res = await fetch(`${baseUrl}/api/file?file_id=CAACAgQAAxkBAAIB`, {
+          headers: { "X-Forwarded-For": `203.0.113.${i % 200}, 10.20.30.50` },
+        });
+        assert.equal(res.status, 200);
+        await res.arrayBuffer();
+      }
+
+      const fileBlocked = await fetch(`${baseUrl}/api/file?file_id=CAACAgQAAxkBAAIB`, {
+        headers: { "X-Forwarded-For": "198.51.100.1, 10.20.30.50" },
+      });
+      assert.equal(fileBlocked.status, 429);
+
+      // Window resets after 60s
+      fakeNow += 60_001;
+      const fileReset = await fetch(`${baseUrl}/api/file?file_id=CAACAgQAAxkBAAIB`, {
+        headers: { "X-Forwarded-For": "10.20.30.50" },
+      });
+      assert.equal(fileReset.status, 200);
+      await fileReset.arrayBuffer();
+    },
+    () => fakeNow
+  );
+});
+
+test("/api/file uses stream.pipeline and cancels upstream stream on client abort", async () => {
+  let upstreamCancelled = false;
+  let resolveCancelled;
+  const cancelledPromise = new Promise((resolve) => {
+    resolveCancelled = resolve;
+  });
+
+  const mockFetch = async (url) => {
+    const s = String(url);
+    if (s.includes("/getFile")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { file_path: "stickers/slow.webp" } }),
+        { status: 200 }
+      );
+    }
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+      },
+      cancel() {
+        upstreamCancelled = true;
+        resolveCancelled();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "image/webp" },
+    });
+  };
+
+  await withServer({ TELEGRAM_BOT_TOKEN: "secret" }, mockFetch, async (baseUrl) => {
+    const ac = new AbortController();
+    const res = await fetch(`${baseUrl}/api/file?file_id=CAACAgQAAxkSLOWID`, {
+      signal: ac.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    await reader.read();
+    ac.abort();
+    await Promise.race([
+      cancelledPromise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Timed out waiting for upstream stream cancel")), 2000)
+      ),
+    ]);
+    assert.equal(upstreamCancelled, true);
+  });
 });

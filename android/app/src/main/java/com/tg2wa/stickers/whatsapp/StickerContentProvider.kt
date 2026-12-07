@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.data.local.AppDatabase
+import com.tg2wa.stickers.data.local.StickerPackEntity
 import com.tg2wa.stickers.data.local.StickerPackWithStickers
 import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
@@ -56,12 +57,10 @@ class StickerContentProvider : ContentProvider() {
 
             when (code) {
                 METADATA_CODE -> {
-                    val allPacks = dao.getAllPacksWithStickers()
-                    val packs = allPacks.filter { item ->
-                        item.stickers.count { it.isSelected } >= 3
-                    }
+                    val packs = dao.getExportablePacksWithStickers()
+                    val allPackEntities = dao.getAllPackEntities()
                     AppLog.d(WA_LOG_TAG, "query METADATA returning ${packs.size} pack(s)")
-                    buildMetadataCursor(packs, allPacks)
+                    buildMetadataCursor(packs, allPackEntities)
                 }
 
                 METADATA_CODE_FOR_SINGLE_PACK -> {
@@ -70,8 +69,12 @@ class StickerContentProvider : ContentProvider() {
                         AppLog.w(WA_LOG_TAG, "query METADATA_SINGLE missing identifier in uri=$uri")
                         return buildMetadataCursor(emptyList())
                     }
-                    val allPacks = dao.getAllPacksWithStickers()
-                    val pack = allPacks.firstOrNull { it.pack.identifier == identifier }
+                    val pack = dao.getPackWithStickers(identifier)
+                    val siblingEntities = if (pack != null && pack.pack.sourceTelegramName.isNotBlank()) {
+                        dao.getPackEntitiesBySourceTelegramName(pack.pack.sourceTelegramName)
+                    } else {
+                        listOfNotNull(pack?.pack)
+                    }
                     if (pack == null) {
                         AppLog.w(WA_LOG_TAG, "query METADATA_SINGLE pack not found for id=$identifier")
                     } else {
@@ -85,7 +88,7 @@ class StickerContentProvider : ContentProvider() {
                                 "stickers=${pack.stickers.count { it.isSelected }}"
                         )
                     }
-                    buildMetadataCursor(listOfNotNull(pack), allPacks)
+                    buildMetadataCursor(listOfNotNull(pack), siblingEntities)
                 }
 
                 STICKERS_CODE -> {
@@ -201,10 +204,9 @@ class StickerContentProvider : ContentProvider() {
 
     private fun buildMetadataCursor(
         packs: List<StickerPackWithStickers>,
-        allPacks: List<StickerPackWithStickers> = packs
+        allPackEntities: List<StickerPackEntity> = packs.map { it.pack }
     ): MatrixCursor {
-        val groupedBySource = allPacks
-            .map { it.pack }
+        val groupedBySource = allPackEntities
             .filter { it.sourceTelegramName.isNotBlank() }
             .groupBy { it.sourceTelegramName }
             .mapValues { (_, list) -> PackGroupHelper.sortPackEntities(list) }

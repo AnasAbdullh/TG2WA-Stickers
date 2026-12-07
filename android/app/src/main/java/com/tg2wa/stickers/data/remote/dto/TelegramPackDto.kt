@@ -24,7 +24,9 @@ data class TelegramStickerDto(
 
 @Serializable
 data class ProxyErrorDto(
-    val error: String,
+    val ok: Boolean? = null,
+    val code: String? = null,
+    val error: String = "",
     val message: String? = null
 )
 

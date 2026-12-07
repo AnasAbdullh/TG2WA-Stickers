@@ -1,5 +1,9 @@
 package com.tg2wa.stickers.data.remote
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.data.remote.dto.ProxyErrorDto
 import com.tg2wa.stickers.data.remote.dto.TelegramApiEnvelope
@@ -9,6 +13,7 @@ import com.tg2wa.stickers.data.remote.dto.TelegramStickerDto
 import com.tg2wa.stickers.domain.model.StickerFormat
 import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.util.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -18,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -31,12 +37,133 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+
+enum class ProxyBackend {
+    CLOUDFLARE_EDGE,
+    RENDER_FALLBACK
+}
+
+internal class EdgeFailoverException(
+    val reason: String,
+    cause: Throwable? = null
+) : IOException(reason, cause)
+
+class SmartProxyRouter(
+    private val edgeBaseUrl: String = BuildConfig.TG2WA_CF_WORKER_URL,
+    private val fallbackBaseUrl: String = BuildConfig.TG2WA_PROXY_BASE_URL,
+    private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+    private val nowMillis: () -> Long = { System.currentTimeMillis() }
+) {
+    private val lock = Any()
+    private var stickyBackend: ProxyBackend? = null
+    private var edgeUnavailableUntilMs: Long = 0L
+
+    fun isEdgeConfigured(): Boolean {
+        val edge = edgeBaseUrl.trim().trimEnd('/')
+        val fallback = fallbackBaseUrl.trim().trimEnd('/')
+        return ProxyApiClient.isValidProxyBaseUrl(edge) &&
+            !edge.equals(fallback, ignoreCase = true)
+    }
+
+    fun currentTarget(customBaseUrl: String? = null): Pair<ProxyBackend?, String> {
+        val custom = customBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        if (custom != null) {
+            return null to custom
+        }
+        val fallback = fallbackBaseUrl.trim().trimEnd('/')
+        if (!isEdgeConfigured()) {
+            return ProxyBackend.RENDER_FALLBACK to fallback
+        }
+        synchronized(lock) {
+            val now = nowMillis()
+            if (now < edgeUnavailableUntilMs) {
+                return ProxyBackend.RENDER_FALLBACK to fallback
+            }
+            if (stickyBackend == ProxyBackend.RENDER_FALLBACK && now >= edgeUnavailableUntilMs) {
+                stickyBackend = null
+            }
+            return ProxyBackend.CLOUDFLARE_EDGE to edgeBaseUrl.trim().trimEnd('/')
+        }
+    }
+
+    fun currentPreferredBaseUrl(customBaseUrl: String? = null): String =
+        currentTarget(customBaseUrl).second
+
+    fun markEdgeSuccess() {
+        synchronized(lock) {
+            edgeUnavailableUntilMs = 0L
+            stickyBackend = ProxyBackend.CLOUDFLARE_EDGE
+        }
+    }
+
+    fun markEdgeFailed() {
+        synchronized(lock) {
+            edgeUnavailableUntilMs = nowMillis() + cooldownMs
+            stickyBackend = ProxyBackend.RENDER_FALLBACK
+        }
+    }
+
+    fun resetCooldown() {
+        synchronized(lock) {
+            edgeUnavailableUntilMs = 0L
+            if (stickyBackend == ProxyBackend.RENDER_FALLBACK) {
+                stickyBackend = null
+            }
+        }
+    }
+
+    internal fun activeBackendSnapshot(): ProxyBackend? = synchronized(lock) { stickyBackend }
+
+    internal fun isInCooldownSnapshot(): Boolean = synchronized(lock) {
+        nowMillis() < edgeUnavailableUntilMs
+    }
+
+    companion object {
+        const val DEFAULT_COOLDOWN_MS = 15 * 60 * 1000L
+    }
+}
+
+internal class NetworkResetTracker(
+    private val onNetworkChanged: () -> Unit
+) {
+    private val lock = Any()
+    private var lastSignature: String? = null
+
+    fun onNetworkSignature(signature: String): Boolean {
+        val changed = synchronized(lock) {
+            val prev = lastSignature
+            lastSignature = signature
+            prev != null && prev != signature
+        }
+        if (changed) {
+            onNetworkChanged()
+        }
+        return changed
+    }
+
+    fun onActiveNetworkLost() {
+        val hadActive = synchronized(lock) {
+            val had = lastSignature != null
+            lastSignature = null
+            had
+        }
+        if (hadActive) {
+            onNetworkChanged()
+        }
+    }
+}
 
 class ProxyApiException(
     val errorCode: String,
     override val message: String
+) : IOException(message)
+
+class InvalidStickerPackException(
+    val errorCode: String = "STICKERSET_INVALID",
+    override val message: String = "Sticker pack not found, deleted, or unsupported."
 ) : IOException(message)
 
 data class DownloadedSticker(
@@ -57,84 +184,238 @@ data class StreamedDownloadItem(
 
 class ProxyApiClient(
     private val okHttpClient: OkHttpClient = defaultOkHttpClient(),
+    private val edgeOkHttpClient: OkHttpClient = defaultEdgeOkHttpClient(okHttpClient),
+    internal val router: SmartProxyRouter = SmartProxyRouter(),
+    private val customProxyUrlProvider: () -> String? = { null },
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val clientKey: String = BuildConfig.PROXY_CLIENT_KEY,
     private val telegramApiOrigin: String = TELEGRAM_API_ORIGIN
 ) {
 
+    internal fun resolveExplicitCustomUrl(callerBaseUrl: String): String? {
+        val callerCleaned = callerBaseUrl.trim().trimEnd('/')
+        if (callerCleaned.isNotEmpty()) return callerCleaned
+        return customProxyUrlProvider()?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+    }
+
+    private suspend fun <T> executeWithSmartRouting(
+        explicitBaseUrl: String,
+        block: suspend (client: OkHttpClient, resolvedBaseUrl: String, isEdgeProbe: Boolean) -> T
+    ): T {
+        val customUrl = resolveExplicitCustomUrl(explicitBaseUrl)
+        if (customUrl != null) {
+            return block(okHttpClient, customUrl, false)
+        }
+
+        val (backend, targetUrl) = router.currentTarget(customBaseUrl = null)
+        if (backend == ProxyBackend.CLOUDFLARE_EDGE) {
+            return try {
+                val result = block(edgeOkHttpClient, targetUrl, true)
+                router.markEdgeSuccess()
+                result
+            } catch (failover: EdgeFailoverException) {
+                router.markEdgeFailed()
+                CrashReportManager.recordDiagnostic("Edge -> Render failover (${failover.reason})")
+                val fallbackUrl = router.currentTarget(customBaseUrl = null).second
+                block(okHttpClient, fallbackUrl, false)
+            }
+        }
+        return block(okHttpClient, targetUrl, false)
+    }
+
     suspend fun fetchStickerSet(
         packName: String,
-        baseUrl: String = BuildConfig.PROXY_BASE_URL,
-        botToken: String = ""
+        baseUrl: String = AUTO_PROXY_URL,
+        botToken: String = "",
+        maxAttempts: Int = 3
     ): TelegramPackDto = withContext(Dispatchers.IO) {
         val cleanName = parsePackName(packName)
             ?: throw ProxyApiException("INVALID_PACK_NAME", "Invalid Telegram sticker pack link or name.")
 
         val cleanToken = botToken.trim()
         if (cleanToken.isNotEmpty()) {
-            val requestUrl = buildPackRequestUrl(
-                baseUrl = baseUrl,
-                packName = cleanName,
-                botToken = cleanToken,
-                telegramApiOrigin = telegramApiOrigin
-            )
-            val request = Request.Builder().url(requestUrl).get().build()
-            return@withContext okHttpClient.newCall(request).execute().use { response ->
-                CrashReportManager.recordDiagnostic("Telegram getStickerSet HTTP ${response.code}")
-                val bodyStr = response.body?.string().orEmpty()
-                val envelope = runCatching {
-                    json.decodeFromString<TelegramApiEnvelope<TelegramPackDto>>(bodyStr)
-                }.getOrNull()
-                if (!response.isSuccessful || envelope == null || !envelope.ok || envelope.result == null) {
-                    val code = when {
-                        response.code == 401 || envelope?.errorCode == 401 -> "TELEGRAM_AUTH_FAILED"
-                        response.code == 429 || envelope?.errorCode == 429 -> "RATE_LIMITED"
-                        response.code == 400 || response.code == 404 || envelope?.errorCode == 400 ->
-                            "STICKER_SET_NOT_FOUND"
-                        else -> "TELEGRAM_API_ERROR"
-                    }
-                    val msg = when (code) {
-                        "TELEGRAM_AUTH_FAILED" -> "Telegram rejected your custom bot token (401)."
-                        "RATE_LIMITED" -> "Telegram rate limit reached. Please wait a moment and try again."
-                        "STICKER_SET_NOT_FOUND" -> "Telegram sticker pack '$cleanName' was not found."
-                        else -> envelope?.description ?: "Telegram API error (${response.code})"
-                    }
-                    throw ProxyApiException(code, msg)
-                }
-                envelope.result
-            }
+            return@withContext fetchStickerSetDirectFromTelegram(cleanName, cleanToken, maxAttempts)
         }
 
+        executeWithSmartRouting(baseUrl) { client, resolvedBaseUrl, isEdgeProbe ->
+            fetchStickerSetFromProxy(
+                cleanName = cleanName,
+                baseUrl = resolvedBaseUrl,
+                client = client,
+                maxAttempts = if (isEdgeProbe) 1 else maxAttempts,
+                isEdgeProbe = isEdgeProbe
+            )
+        }
+    }
+
+    private suspend fun fetchStickerSetDirectFromTelegram(
+        cleanName: String,
+        botToken: String,
+        maxAttempts: Int
+    ): TelegramPackDto {
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            var retryDelayMs: Long? = null
+            try {
+                val requestUrl = buildPackRequestUrl(
+                    baseUrl = "",
+                    packName = cleanName,
+                    botToken = botToken,
+                    telegramApiOrigin = telegramApiOrigin
+                )
+                val request = Request.Builder().url(requestUrl).get().build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    CrashReportManager.recordDiagnostic("Telegram getStickerSet HTTP ${response.code}")
+                    val bodyStr = response.body?.string().orEmpty()
+                    val envelope = runCatching {
+                        json.decodeFromString<TelegramApiEnvelope<TelegramPackDto>>(bodyStr)
+                    }.getOrNull()
+                    if (!response.isSuccessful || envelope == null || !envelope.ok || envelope.result == null) {
+                        val descLower = envelope?.description?.lowercase().orEmpty()
+                        val isInvalidSet = response.code == 400 ||
+                            response.code == 404 ||
+                            envelope?.errorCode == 400 ||
+                            envelope?.errorCode == 404 ||
+                            descLower.contains("stickerset_invalid") ||
+                            descLower.contains("sticker set name invalid") ||
+                            descLower.contains("sticker set not found")
+                        if (isInvalidSet) {
+                            throw InvalidStickerPackException(
+                                errorCode = "STICKERSET_INVALID",
+                                message = envelope?.description?.takeIf { it.isNotBlank() }
+                                    ?: "Telegram sticker pack '$cleanName' was not found, deleted, or is unsupported."
+                            )
+                        }
+                        val isRateLimited = response.code == 429 || envelope?.errorCode == 429
+                        val code = when {
+                            response.code == 401 || envelope?.errorCode == 401 -> "TELEGRAM_AUTH_FAILED"
+                            isRateLimited -> "RATE_LIMITED"
+                            else -> "TELEGRAM_API_ERROR"
+                        }
+                        val msg = when (code) {
+                            "TELEGRAM_AUTH_FAILED" -> "Telegram rejected your custom bot token (401)."
+                            "RATE_LIMITED" -> "Telegram rate limit reached. Please wait a moment and try again."
+                            else -> envelope?.description ?: "Telegram API error (${response.code})"
+                        }
+                        val ex = ProxyApiException(code, msg)
+                        if (isTransientStatus(response.code, envelope?.errorCode) && attempt < maxAttempts) {
+                            lastError = ex
+                            retryDelayMs = computeRetryDelayMs(response.code, response.header("Retry-After"), attempt)
+                        } else {
+                            throw ex
+                        }
+                    } else {
+                        return envelope.result
+                    }
+                }
+            } catch (e: InvalidStickerPackException) {
+                throw e
+            } catch (e: ProxyApiException) {
+                throw e
+            } catch (e: IOException) {
+                if (e is CancellationException) throw e
+                lastError = e
+                if (attempt == maxAttempts) throw e
+                retryDelayMs = 400L * attempt
+            }
+
+            retryDelayMs?.let { if (it > 0L) delay(it) }
+        }
+        throw lastError ?: ProxyApiException("TELEGRAM_API_ERROR", "Failed to fetch Telegram sticker pack.")
+    }
+
+    private suspend fun fetchStickerSetFromProxy(
+        cleanName: String,
+        baseUrl: String,
+        client: OkHttpClient,
+        maxAttempts: Int,
+        isEdgeProbe: Boolean
+    ): TelegramPackDto {
         val requestUrl = buildPackRequestUrl(
             baseUrl = baseUrl,
             packName = cleanName,
             botToken = "",
             telegramApiOrigin = telegramApiOrigin
         )
-
-        val request = buildRequest(requestUrl.toString())
-        okHttpClient.newCall(request).execute().use { response ->
-            CrashReportManager.recordDiagnostic("Proxy /api/pack HTTP ${response.code}")
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val err = runCatching { json.decodeFromString<ProxyErrorDto>(bodyStr) }.getOrNull()
-                val code = err?.error ?: "HTTP_${response.code}"
-                val msg = when (code) {
-                    "STICKER_SET_NOT_FOUND" -> "Telegram sticker pack '$cleanName' was not found."
-                    "RATE_LIMITED" -> "Telegram rate limit reached. Please wait a moment and try again."
-                    "UNAUTHORIZED" -> "Worker rejected client key (401)."
-                    else -> err?.message ?: "Proxy error (${response.code})"
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            var retryDelayMs: Long? = null
+            try {
+                val request = buildRequest(requestUrl.toString())
+                client.newCall(request).execute().use { response ->
+                    CrashReportManager.recordDiagnostic("Proxy /api/pack HTTP ${response.code}")
+                    val bodyStr = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        if (isEdgeProbe && isEdgeBlockOrServerFailure(response.code)) {
+                            throw EdgeFailoverException("HTTP_${response.code}")
+                        }
+                        val err = runCatching { json.decodeFromString<ProxyErrorDto>(bodyStr) }.getOrNull()
+                        val resolvedCode = err?.code?.takeIf { it.isNotBlank() }
+                            ?: err?.error?.takeIf { it.isNotBlank() && !it.contains(' ') }
+                            ?: "HTTP_${response.code}"
+                        val isInvalidSet = response.code == 400 ||
+                            response.code == 404 ||
+                            resolvedCode == "STICKERSET_INVALID" ||
+                            resolvedCode == "STICKER_SET_NOT_FOUND" ||
+                            resolvedCode == "INVALID_PACK_NAME"
+                        if (isInvalidSet) {
+                            throw InvalidStickerPackException(
+                                errorCode = resolvedCode,
+                                message = err?.message?.takeIf { it.isNotBlank() }
+                                    ?: err?.error?.takeIf { it.isNotBlank() }
+                                    ?: "Sticker pack not found, deleted, or unsupported."
+                            )
+                        }
+                        val msg = when (resolvedCode) {
+                            "RATE_LIMITED" -> "Telegram rate limit reached. Please wait a moment and try again."
+                            "UNAUTHORIZED" -> "Worker rejected client key (401)."
+                            else -> err?.message?.takeIf { it.isNotBlank() }
+                                ?: err?.error?.takeIf { it.isNotBlank() }
+                                ?: "Proxy error (${response.code})"
+                        }
+                        val ex = ProxyApiException(resolvedCode, msg)
+                        if (isTransientStatus(response.code, null) && attempt < maxAttempts) {
+                            lastError = ex
+                            retryDelayMs = computeRetryDelayMs(response.code, response.header("Retry-After"), attempt)
+                        } else {
+                            throw ex
+                        }
+                    } else {
+                        return try {
+                            json.decodeFromString<TelegramPackDto>(bodyStr)
+                        } catch (se: SerializationException) {
+                            if (isEdgeProbe) {
+                                throw EdgeFailoverException("INVALID_EDGE_JSON", se)
+                            }
+                            throw se
+                        }
+                    }
                 }
-                throw ProxyApiException(code, msg)
+            } catch (e: EdgeFailoverException) {
+                throw e
+            } catch (e: InvalidStickerPackException) {
+                throw e
+            } catch (e: ProxyApiException) {
+                throw e
+            } catch (e: IOException) {
+                if (e is CancellationException) throw e
+                if (isEdgeProbe) {
+                    throw EdgeFailoverException(e.javaClass.simpleName, e)
+                }
+                lastError = e
+                if (attempt == maxAttempts) throw e
+                retryDelayMs = 400L * attempt
             }
-            json.decodeFromString<TelegramPackDto>(bodyStr)
+
+            retryDelayMs?.let { if (it > 0L) delay(it) }
         }
+        throw lastError ?: ProxyApiException("PROXY_ERROR", "Failed to fetch Telegram sticker pack.")
     }
 
     suspend fun downloadStickerFile(
         fileId: String,
         destFile: File,
-        baseUrl: String = BuildConfig.PROXY_BASE_URL,
+        baseUrl: String = AUTO_PROXY_URL,
         maxAttempts: Int = 3,
         botToken: String = ""
     ): File = withContext(Dispatchers.IO) {
@@ -148,15 +429,39 @@ class ProxyApiClient(
             )
         }
 
+        executeWithSmartRouting(baseUrl) { client, resolvedBaseUrl, isEdgeProbe ->
+            downloadStickerFileFromProxy(
+                fileId = fileId,
+                destFile = destFile,
+                baseUrl = resolvedBaseUrl,
+                client = client,
+                maxAttempts = if (isEdgeProbe) 1 else maxAttempts,
+                isEdgeProbe = isEdgeProbe
+            )
+        }
+    }
+
+    private suspend fun downloadStickerFileFromProxy(
+        fileId: String,
+        destFile: File,
+        baseUrl: String,
+        client: OkHttpClient,
+        maxAttempts: Int,
+        isEdgeProbe: Boolean
+    ): File {
         val requestUrl = buildProxyFileUrl(baseUrl = baseUrl, fileId = fileId)
 
         var lastError: Throwable? = null
         for (attempt in 1..maxAttempts) {
+            var retryDelayMs: Long? = null
             try {
                 val request = buildRequest(requestUrl.toString())
-                okHttpClient.newCall(request).execute().use { response ->
+                client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         CrashReportManager.recordDiagnostic("Proxy /api/file HTTP ${response.code}")
+                        if (isEdgeProbe && isEdgeBlockOrServerFailure(response.code)) {
+                            throw EdgeFailoverException("FILE_HTTP_${response.code}")
+                        }
                         val errBody = response.body?.string().orEmpty()
                         val err = runCatching { json.decodeFromString<ProxyErrorDto>(errBody) }.getOrNull()
                         val code = err?.error ?: "DOWNLOAD_FAILED"
@@ -169,7 +474,12 @@ class ProxyApiClient(
                             throw ex
                         }
                         lastError = ex
+                        retryDelayMs = computeRetryDelayMs(response.code, response.header("Retry-After"), attempt)
                     } else {
+                        val contentType = response.header("Content-Type")?.lowercase(Locale.ROOT).orEmpty()
+                        if (isEdgeProbe && contentType.contains("text/html")) {
+                            throw EdgeFailoverException("FILE_HTML_BLOCK_PAGE")
+                        }
                         val body = response.body
                             ?: throw ProxyApiException("EMPTY_BODY", "Empty response for $fileId")
                         destFile.parentFile?.mkdirs()
@@ -181,18 +491,27 @@ class ProxyApiClient(
                         if (!destFile.exists() || destFile.length() == 0L) {
                             throw ProxyApiException("EMPTY_FILE", "Downloaded sticker file is empty: $fileId")
                         }
-                        return@withContext destFile
+                        return destFile
                     }
                 }
+            } catch (e: EdgeFailoverException) {
+                throw e
             } catch (e: ProxyApiException) {
                 if (e.errorCode in NON_RETRYABLE_CODES || attempt == maxAttempts) throw e
                 lastError = e
             } catch (e: IOException) {
+                if (e is CancellationException) throw e
+                if (isEdgeProbe) {
+                    throw EdgeFailoverException("FILE_${e.javaClass.simpleName}", e)
+                }
                 if (attempt == maxAttempts) throw e
                 lastError = e
             }
 
-            delay(300L * attempt)
+            if (attempt < maxAttempts) {
+                val waitMs = retryDelayMs ?: (300L * attempt)
+                if (waitMs > 0L) delay(waitMs)
+            }
         }
         throw lastError ?: ProxyApiException("DOWNLOAD_FAILED", "Failed to download sticker ($fileId)")
     }
@@ -205,6 +524,7 @@ class ProxyApiClient(
     ): File {
         var lastError: Throwable? = null
         for (attempt in 1..maxAttempts) {
+            var retryDelayMs: Long? = null
             try {
                 val getFileUrl = buildGetFileRequestUrl(
                     botToken = botToken,
@@ -231,7 +551,10 @@ class ProxyApiClient(
                         if (code in NON_RETRYABLE_CODES || (metaResp.code in 400..499 && metaResp.code != 429)) {
                             throw ex
                         }
-                        throw RetryableTelegramException(ex)
+                        throw RetryableTelegramException(
+                            ex,
+                            computeRetryDelayMs(metaResp.code, metaResp.header("Retry-After"), attempt)
+                        )
                     }
                     val path = envelope.result?.filePath?.trim().orEmpty()
                     if (path.isEmpty() || path.contains("..")) {
@@ -255,7 +578,10 @@ class ProxyApiClient(
                         if (fileResp.code in 400..499 && fileResp.code != 429) {
                             throw ex
                         }
-                        throw RetryableTelegramException(ex)
+                        throw RetryableTelegramException(
+                            ex,
+                            computeRetryDelayMs(fileResp.code, fileResp.header("Retry-After"), attempt)
+                        )
                     }
                     val body = fileResp.body
                         ?: throw ProxyApiException("EMPTY_BODY", "Empty response for $fileId")
@@ -272,26 +598,34 @@ class ProxyApiClient(
                 }
             } catch (e: RetryableTelegramException) {
                 lastError = e.cause
+                retryDelayMs = e.retryAfterMs
                 if (attempt == maxAttempts) throw e.cause
             } catch (e: ProxyApiException) {
                 if (e.errorCode in NON_RETRYABLE_CODES || attempt == maxAttempts) throw e
                 lastError = e
             } catch (e: IOException) {
+                if (e is CancellationException) throw e
                 if (attempt == maxAttempts) throw e
                 lastError = ProxyApiException("NETWORK_ERROR", "Network error downloading sticker")
             }
 
-            delay(300L * attempt)
+            if (attempt < maxAttempts) {
+                val waitMs = retryDelayMs ?: (300L * attempt)
+                if (waitMs > 0L) delay(waitMs)
+            }
         }
         throw lastError ?: ProxyApiException("DOWNLOAD_FAILED", "Failed to download sticker ($fileId)")
     }
 
-    private class RetryableTelegramException(override val cause: ProxyApiException) : RuntimeException(cause)
+    private class RetryableTelegramException(
+        override val cause: ProxyApiException,
+        val retryAfterMs: Long? = null
+    ) : RuntimeException(cause)
 
     suspend fun downloadPackFilesParallel(
         stickers: List<TelegramStickerDto>,
         tempDir: File,
-        baseUrl: String = BuildConfig.PROXY_BASE_URL,
+        baseUrl: String = AUTO_PROXY_URL,
         concurrency: Int = DEFAULT_DOWNLOAD_CONCURRENCY,
         botToken: String = "",
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
@@ -333,7 +667,7 @@ class ProxyApiClient(
     suspend fun streamPackDownloads(
         stickers: List<TelegramStickerDto>,
         tempDir: File,
-        baseUrl: String = BuildConfig.PROXY_BASE_URL,
+        baseUrl: String = AUTO_PROXY_URL,
         concurrency: Int = DEFAULT_DOWNLOAD_CONCURRENCY,
         botToken: String = "",
         channel: SendChannel<StreamedDownloadItem>,
@@ -392,9 +726,39 @@ class ProxyApiClient(
         .build()
 
     companion object {
-        const val DEFAULT_DOWNLOAD_CONCURRENCY = 12
+        const val AUTO_PROXY_URL = ""
+        const val DEFAULT_DOWNLOAD_CONCURRENCY = 5
         const val DNS_LOG_TAG = "TG2WA_DNS"
         const val TELEGRAM_API_ORIGIN = "https://api.telegram.org"
+
+        const val EDGE_CONNECT_TIMEOUT_MS = 3_500L
+        const val EDGE_READ_TIMEOUT_MS = 45_000L
+        const val EDGE_WRITE_TIMEOUT_MS = 30_000L
+
+        const val FALLBACK_CONNECT_TIMEOUT_MS = 15_000L
+        const val FALLBACK_READ_TIMEOUT_MS = 60_000L
+        const val FALLBACK_WRITE_TIMEOUT_MS = 30_000L
+
+        internal fun isEdgeBlockOrServerFailure(httpCode: Int): Boolean =
+            httpCode == 403 || httpCode in 500..599
+
+        internal fun isTransientStatus(httpCode: Int, apiErrorCode: Int?): Boolean =
+            httpCode == 429 || apiErrorCode == 429 || httpCode == 502 || httpCode == 503
+
+        internal fun parseRetryAfterMs(headerValue: String?): Long? {
+            val seconds = headerValue?.trim()?.toLongOrNull() ?: return null
+            return seconds.coerceIn(0L, 15L) * 1000L
+        }
+
+        internal fun computeRetryDelayMs(
+            httpCode: Int,
+            retryAfterHeader: String?,
+            attempt: Int
+        ): Long = when (httpCode) {
+            429 -> parseRetryAfterMs(retryAfterHeader) ?: (500L * attempt)
+            502, 503 -> 400L * attempt
+            else -> 300L * attempt
+        }
 
         private val NON_RETRYABLE_CODES = setOf(
             "INVALID_PROXY_URL",
@@ -493,6 +857,47 @@ class ProxyApiClient(
                     (parsed.host == "localhost" || parsed.host == "127.0.0.1" || parsed.host == "10.0.2.2"))
         }
 
+        fun defaultEdgeOkHttpClient(baseClient: OkHttpClient = defaultOkHttpClient()): OkHttpClient =
+            baseClient.newBuilder()
+                .connectTimeout(EDGE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(EDGE_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .writeTimeout(EDGE_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .build()
+
+        fun registerNetworkChangeCallback(context: Context, router: SmartProxyRouter) {
+            val cm = runCatching {
+                context.getSystemService(ConnectivityManager::class.java)
+            }.getOrNull() ?: return
+            val tracker = NetworkResetTracker {
+                router.resetCooldown()
+                CrashReportManager.recordDiagnostic("network: changed -> CF cooldown reset")
+            }
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private fun buildSignature(network: Network, caps: NetworkCapabilities?): String {
+                    val resolvedCaps = caps ?: runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    val hasVpn = resolvedCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ?: false
+                    val hasWifi = resolvedCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ?: false
+                    val hasCell = resolvedCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ?: false
+                    return "${network.networkHandle}:vpn=$hasVpn:wifi=$hasWifi:cell=$hasCell"
+                }
+
+                override fun onAvailable(network: Network) {
+                    tracker.onNetworkSignature(buildSignature(network, null))
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    tracker.onNetworkSignature(buildSignature(network, networkCapabilities))
+                }
+
+                override fun onLost(network: Network) {
+                    tracker.onActiveNetworkLost()
+                }
+            }
+            runCatching {
+                cm.registerDefaultNetworkCallback(callback)
+            }
+        }
+
         fun defaultOkHttpClient(): OkHttpClient {
             val dispatcher = Dispatcher().apply {
                 maxRequests = 32
@@ -501,9 +906,10 @@ class ProxyApiClient(
             val connectionPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
 
             val bootstrapClient = OkHttpClient.Builder()
-                .connectTimeout(2, TimeUnit.SECONDS)
-                .readTimeout(2, TimeUnit.SECONDS)
-                .writeTimeout(2, TimeUnit.SECONDS)
+                .callTimeout(1500, TimeUnit.MILLISECONDS)
+                .connectTimeout(1200, TimeUnit.MILLISECONDS)
+                .readTimeout(1200, TimeUnit.MILLISECONDS)
+                .writeTimeout(1200, TimeUnit.MILLISECONDS)
                 .build()
 
             val cloudflareDoh = buildDohProvider(
@@ -531,9 +937,9 @@ class ProxyApiClient(
                 .dns(resilientDns)
                 .dispatcher(dispatcher)
                 .connectionPool(connectionPool)
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(65, TimeUnit.SECONDS)
-                .writeTimeout(20, TimeUnit.SECONDS)
+                .connectTimeout(FALLBACK_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(FALLBACK_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .writeTimeout(FALLBACK_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .build()
         }
 

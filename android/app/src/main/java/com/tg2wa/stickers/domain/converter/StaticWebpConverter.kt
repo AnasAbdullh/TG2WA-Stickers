@@ -8,6 +8,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -108,7 +109,7 @@ class StaticWebpConverter(
                 } finally {
                     canvasBitmap.recycle()
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     /**
@@ -147,7 +148,7 @@ class StaticWebpConverter(
                     error("Failed to promote static sticker to animated WebP: ${res.outputLog.takeLast(300)}")
                 }
                 outputFile
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     private fun decodeStaticBitmap(file: File): Bitmap? {

@@ -12,12 +12,14 @@ import com.tg2wa.stickers.R
 import com.tg2wa.stickers.SavedTelegramPackRecord
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.data.remote.DownloadedSticker
+import com.tg2wa.stickers.data.remote.InvalidStickerPackException
 import com.tg2wa.stickers.data.remote.dto.TelegramPackDto
 import com.tg2wa.stickers.data.remote.dto.TelegramStickerDto
 import com.tg2wa.stickers.data.repository.ReSignStickerInput
 import com.tg2wa.stickers.domain.converter.FFmpegKitRunner
 import com.tg2wa.stickers.domain.export.ExportableStickerSource
 import com.tg2wa.stickers.domain.export.MediaExportFormat
+import com.tg2wa.stickers.domain.export.StickerOutlineConfig
 import com.tg2wa.stickers.domain.metadata.ExistingPackSummary
 import com.tg2wa.stickers.domain.metadata.ResignDestinationMode
 import com.tg2wa.stickers.domain.metadata.ResignInvalidReason
@@ -119,7 +121,7 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
             _items.value = emptyList()
             _packDto.value = null
 
-            val baseUrl = proxySettings.getProxyBaseUrl()
+            val baseUrl = proxySettings.getCustomProxyBaseUrl().orEmpty()
             val botToken = proxySettings.getCustomBotToken()
             val result = runCatching {
                 repository.fetchTelegramPack(packNameOrUrl, baseUrl, botToken)
@@ -159,7 +161,11 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
                 },
                 onFailure = { err ->
                     _isLoadingPack.value = false
-                    _loadError.value = err.message ?: app.getString(R.string.tg_preview_load_failed)
+                    _loadError.value = if (err is InvalidStickerPackException) {
+                        app.getString(R.string.error_invalid_sticker_pack)
+                    } else {
+                        err.message ?: app.getString(R.string.tg_preview_load_failed)
+                    }
                 }
             )
         }
@@ -371,7 +377,11 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun exportSelectedMedia(format: MediaExportFormat, onFinished: () -> Unit) {
+    fun exportSelectedMedia(
+        format: MediaExportFormat,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
+        onFinished: () -> Unit
+    ) {
         val dto = _packDto.value
         val picked = selectedItems.value.filter { it.downloadedFile != null }
         if (picked.isEmpty() || _isExportingMedia.value) return
@@ -388,7 +398,11 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
                         isAnimated = item.isAnimated
                     )
                 }
-                val res = mediaExporter.exportBatch(sources, format) { done, total ->
+                val res = mediaExporter.exportBatch(
+                    sources = sources,
+                    format = format,
+                    outlineConfig = outlineConfig
+                ) { done, total ->
                     _exportProgress.value = done to total
                 }
                 res.fold(
@@ -409,8 +423,12 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
                         }
                         onFinished()
                     },
-                    onFailure = {
-                        _feedbackMessage.value = app.getString(R.string.export_failed_toast)
+                    onFailure = { err ->
+                        _feedbackMessage.value = if (err is SecurityException) {
+                            app.getString(R.string.export_storage_permission_needed)
+                        } else {
+                            app.getString(R.string.export_failed_toast)
+                        }
                     }
                 )
             } finally {

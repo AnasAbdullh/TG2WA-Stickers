@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -34,10 +35,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -45,9 +50,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.domain.export.MediaExportFormat
+import com.tg2wa.stickers.domain.export.StickerOutlineConfig
 import com.tg2wa.stickers.ui.theme.oceanicColors
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,7 +67,8 @@ fun MediaExportSheet(
     isExporting: Boolean,
     exportCurrent: Int,
     exportTotal: Int,
-    onSelectFormat: (MediaExportFormat) -> Unit,
+    previewFile: File? = null,
+    onSelectFormat: (MediaExportFormat, StickerOutlineConfig) -> Unit,
     onPermissionDenied: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -67,7 +77,8 @@ fun MediaExportSheet(
     val context = LocalContext.current
     val oceanic = MaterialTheme.oceanicColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var pendingFormat by remember { mutableStateOf<MediaExportFormat?>(null) }
+    var pendingFormat by rememberSaveable { mutableStateOf<MediaExportFormat?>(null) }
+    var outlineConfig by remember { mutableStateOf(StickerOutlineConfig()) }
 
     val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -75,7 +86,7 @@ fun MediaExportSheet(
         val fmt = pendingFormat
         pendingFormat = null
         if (granted && fmt != null) {
-            onSelectFormat(fmt)
+            onSelectFormat(fmt, outlineConfig)
         } else if (!granted) {
             onPermissionDenied()
         }
@@ -86,7 +97,7 @@ fun MediaExportSheet(
             pendingFormat = format
             legacyWritePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            onSelectFormat(format)
+            onSelectFormat(format, outlineConfig)
         }
     }
 
@@ -117,6 +128,35 @@ fun MediaExportSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = oceanic.textMuted
             )
+
+            if (previewFile != null && !isExporting) {
+                CheckerboardBackground(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .clip(RoundedCornerShape(14.dp))
+                        .padding(0.dp)
+                ) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(previewFile)
+                            .size(256)
+                            .build(),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+            }
+
+            if (!isExporting && !hasAnimatedSelection) {
+                StickerOutlineSelector(
+                    config = outlineConfig,
+                    onConfigChange = { outlineConfig = it }
+                )
+            }
 
             if (isExporting) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -234,8 +274,11 @@ private fun FormatOptionCard(
     }
 }
 
-private fun needsLegacyWritePermission(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return false
+internal fun needsLegacyWritePermission(
+    context: Context,
+    sdkInt: Int = Build.VERSION.SDK_INT
+): Boolean {
+    if (sdkInt >= Build.VERSION_CODES.Q) return false
     return ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.WRITE_EXTERNAL_STORAGE

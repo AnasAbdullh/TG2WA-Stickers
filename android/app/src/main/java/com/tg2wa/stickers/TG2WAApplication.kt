@@ -11,6 +11,7 @@ import coil3.gif.GifDecoder
 import com.tg2wa.stickers.data.backup.BackupManager
 import com.tg2wa.stickers.data.local.AppDatabase
 import com.tg2wa.stickers.data.remote.ProxyApiClient
+import com.tg2wa.stickers.data.remote.SmartProxyRouter
 import com.tg2wa.stickers.data.repository.StickerPackRepository
 import com.tg2wa.stickers.domain.converter.ConversionEngine
 import com.tg2wa.stickers.domain.converter.FFmpegKitRunner
@@ -22,6 +23,7 @@ import com.tg2wa.stickers.domain.export.StickerMediaExporter
 import com.tg2wa.stickers.domain.metadata.StickerResignProcessor
 import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.ui.theme.ThemeMode
+import com.tg2wa.stickers.update.RemoteNoticeFetcher
 import com.tg2wa.stickers.update.SharedPreferencesUpdatePreferences
 import com.tg2wa.stickers.update.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
@@ -60,13 +62,32 @@ class ProxySettingsStore(context: Context) {
     private val _savedTelegramPacksFlow = MutableStateFlow(parseSavedTelegramPacks(getSavedTelegramPacksJson()))
     val savedTelegramPacksFlow: StateFlow<List<SavedTelegramPackRecord>> = _savedTelegramPacksFlow.asStateFlow()
 
+    private val _developerNoticesEnabledFlow = MutableStateFlow(isDeveloperNoticesEnabled())
+    val developerNoticesEnabledFlow: StateFlow<Boolean> = _developerNoticesEnabledFlow.asStateFlow()
+
+    private val _privacyOnboardingCompletedFlow = MutableStateFlow(isPrivacyOnboardingCompleted())
+    val privacyOnboardingCompletedFlow: StateFlow<Boolean> = _privacyOnboardingCompletedFlow.asStateFlow()
+
+    fun getCustomProxyBaseUrl(): String? {
+        val raw = prefs.getString(KEY_PROXY_URL, null)?.trim()?.trimEnd('/').orEmpty()
+        if (raw.isEmpty() ||
+            raw.equals(BuildConfig.TG2WA_PROXY_BASE_URL.trimEnd('/'), ignoreCase = true) ||
+            raw.equals(BuildConfig.PROXY_BASE_URL.trimEnd('/'), ignoreCase = true)
+        ) {
+            return null
+        }
+        return raw
+    }
+
     fun getProxyBaseUrl(): String =
-        prefs.getString(KEY_PROXY_URL, null)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: BuildConfig.PROXY_BASE_URL
+        getCustomProxyBaseUrl() ?: BuildConfig.TG2WA_PROXY_BASE_URL
 
     fun setProxyBaseUrl(url: String) {
         val cleaned = url.trim().trimEnd('/')
-        if (cleaned.isEmpty()) {
+        if (cleaned.isEmpty() ||
+            cleaned.equals(BuildConfig.TG2WA_PROXY_BASE_URL.trimEnd('/'), ignoreCase = true) ||
+            cleaned.equals(BuildConfig.PROXY_BASE_URL.trimEnd('/'), ignoreCase = true)
+        ) {
             prefs.edit().remove(KEY_PROXY_URL).apply()
         } else {
             prefs.edit().putString(KEY_PROXY_URL, cleaned).apply()
@@ -74,8 +95,8 @@ class ProxySettingsStore(context: Context) {
     }
 
     fun resetProxyBaseUrl(): String {
-        prefs.edit().putString(KEY_PROXY_URL, DEFAULT_PROXY_URL).apply()
-        return DEFAULT_PROXY_URL
+        prefs.edit().remove(KEY_PROXY_URL).apply()
+        return BuildConfig.TG2WA_PROXY_BASE_URL
     }
 
     fun getCustomBotToken(): String =
@@ -91,10 +112,26 @@ class ProxySettingsStore(context: Context) {
     }
 
     fun isAutoCrashReportingEnabled(): Boolean =
-        prefs.getBoolean(KEY_AUTO_CRASH_REPORTING, true)
+        prefs.getBoolean(KEY_AUTO_CRASH_REPORTING, false)
 
     fun setAutoCrashReportingEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CRASH_REPORTING, enabled).apply()
+    }
+
+    fun isDeveloperNoticesEnabled(): Boolean =
+        prefs.getBoolean(KEY_DEVELOPER_NOTICES_ENABLED, true)
+
+    fun setDeveloperNoticesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEVELOPER_NOTICES_ENABLED, enabled).apply()
+        _developerNoticesEnabledFlow.value = enabled
+    }
+
+    fun isPrivacyOnboardingCompleted(): Boolean =
+        prefs.getBoolean(KEY_PRIVACY_ONBOARDING_COMPLETED, false)
+
+    fun setPrivacyOnboardingCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_PRIVACY_ONBOARDING_COMPLETED, completed).apply()
+        _privacyOnboardingCompletedFlow.value = completed
     }
 
     fun getThemeMode(): ThemeMode =
@@ -181,6 +218,8 @@ class ProxySettingsStore(context: Context) {
         private const val KEY_PROXY_URL = "proxy_base_url"
         private const val KEY_CUSTOM_BOT_TOKEN = "custom_bot_token"
         private const val KEY_AUTO_CRASH_REPORTING = "auto_crash_reporting_enabled"
+        private const val KEY_DEVELOPER_NOTICES_ENABLED = "developer_notices_enabled"
+        private const val KEY_PRIVACY_ONBOARDING_COMPLETED = "privacy_onboarding_completed"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DEFAULT_PUBLISHER_NAME = "default_publisher_name"
         private const val KEY_WHATSAPP_VAULT_TREE_URI = "whatsapp_vault_tree_uri"
@@ -196,18 +235,27 @@ class AppContainer(context: Context) {
     val database: AppDatabase = AppDatabase.getInstance(appContext)
     val backupManager: BackupManager = BackupManager(appContext, database.stickerPackDao())
     val proxySettings: ProxySettingsStore = ProxySettingsStore(appContext)
+    val proxyRouter: SmartProxyRouter = SmartProxyRouter()
     val httpClient: OkHttpClient = ProxyApiClient.defaultOkHttpClient()
     val crashReportManager: CrashReportManager = CrashReportManager(
         filesDir = appContext.filesDir,
         okHttpClient = httpClient,
-        proxyBaseUrlProvider = { proxySettings.getProxyBaseUrl() },
+        proxyBaseUrlProvider = { proxySettings.getCustomProxyBaseUrl() ?: proxyRouter.currentPreferredBaseUrl() },
         autoReportingEnabledProvider = { proxySettings.isAutoCrashReportingEnabled() }
     )
-    val apiClient: ProxyApiClient = ProxyApiClient(okHttpClient = httpClient)
+    val apiClient: ProxyApiClient = ProxyApiClient(
+        okHttpClient = httpClient,
+        router = proxyRouter,
+        customProxyUrlProvider = { proxySettings.getCustomProxyBaseUrl() }
+    )
+    private val updatePreferences = SharedPreferencesUpdatePreferences(appContext)
     val updateChecker: UpdateChecker = UpdateChecker(
         okHttpClient = httpClient,
-        baseUrlProvider = { proxySettings.getProxyBaseUrl() },
-        updatePreferences = SharedPreferencesUpdatePreferences(appContext)
+        updatePreferences = updatePreferences
+    )
+    val remoteNoticeFetcher: RemoteNoticeFetcher = RemoteNoticeFetcher(
+        okHttpClient = httpClient,
+        updatePreferences = updatePreferences
     )
 
     private val ffmpegRunner = FFmpegKitRunner()
@@ -244,7 +292,10 @@ class AppContainer(context: Context) {
         dao = database.stickerPackDao(),
         apiClient = apiClient,
         conversionEngine = conversionEngine,
-        resignProcessor = resignProcessor
+        resignProcessor = resignProcessor,
+        staticWebpConverter = staticWebpConverter,
+        webmVideoConverter = webmVideoConverter,
+        tgsVectorConverter = tgsVectorConverter
     )
 }
 
@@ -259,6 +310,7 @@ class TG2WAApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         CrashReportManager.recordDiagnostic("App started v${BuildConfig.VERSION_NAME}")
         container = AppContainer(this)
+        ProxyApiClient.registerNetworkChangeCallback(this, container.proxyRouter)
         container.crashReportManager.installUncaughtExceptionHandler()
         if (container.proxySettings.isAutoCrashReportingEnabled() &&
             container.crashReportManager.pendingCrashFile.exists()

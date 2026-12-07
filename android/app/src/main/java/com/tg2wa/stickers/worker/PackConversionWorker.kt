@@ -9,17 +9,22 @@ import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ForegroundInfo
+import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.arthenica.ffmpegkit.FFmpegKit
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.SavedTelegramPackRecord
 import com.tg2wa.stickers.TG2WAApplication
+import com.tg2wa.stickers.data.remote.InvalidStickerPackException
 import com.tg2wa.stickers.domain.converter.LocalMediaClassifier
 import com.tg2wa.stickers.domain.converter.LocalMediaInput
 import com.tg2wa.stickers.domain.converter.LocalMediaKind
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.reporting.CrashReportManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -32,11 +37,24 @@ class PackConversionWorker(
     private val lastProgressUpdateMs = AtomicLong(0L)
 
     override suspend fun doWork(): Result {
-        val importMode = inputData.getString(KEY_IMPORT_MODE) ?: MODE_TELEGRAM
-        if (importMode == MODE_LOCAL) {
-            return runLocalImportWork()
+        val cancelHook = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { FFmpegKit.cancel() }
+            }
         }
+        return try {
+            val importMode = inputData.getString(KEY_IMPORT_MODE) ?: MODE_TELEGRAM
+            if (importMode == MODE_LOCAL) {
+                runLocalImportWork()
+            } else {
+                runTelegramImportWork()
+            }
+        } finally {
+            cancelHook?.dispose()
+        }
+    }
 
+    private suspend fun runTelegramImportWork(): Result {
         val rawInput = inputData.getString(KEY_PACK_INPUT)?.trim().orEmpty()
         if (rawInput.isEmpty()) {
             return Result.failure(workDataOf(KEY_ERROR to applicationContext.getString(R.string.invalid_pack_input)))
@@ -44,8 +62,8 @@ class PackConversionWorker(
 
         val app = applicationContext as TG2WAApplication
         val repository = app.container.repository
-        val baseUrl = inputData.getString(KEY_PROXY_URL)?.trim().takeUnless { it.isNullOrEmpty() }
-            ?: app.container.proxySettings.getProxyBaseUrl()
+        val baseUrl = inputData.getString(KEY_PROXY_URL)?.trim().orEmpty()
+            .ifEmpty { app.container.proxySettings.getCustomProxyBaseUrl().orEmpty() }
         val botToken = app.container.proxySettings.getCustomBotToken()
         CrashReportManager.recordDiagnostic("Worker start (mode=TELEGRAM)")
 
@@ -166,6 +184,14 @@ class PackConversionWorker(
             )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (t: InvalidStickerPackException) {
+            CrashReportManager.recordDiagnostic("Worker aborted (mode=TELEGRAM, invalid_pack=${t.errorCode})")
+            Result.failure(
+                workDataOf(
+                    KEY_STAGE to ConversionStage.FAILED.name,
+                    KEY_ERROR to applicationContext.getString(R.string.error_invalid_sticker_pack)
+                )
+            )
         } catch (t: Throwable) {
             CrashReportManager.recordDiagnostic("Worker failed (mode=TELEGRAM, error=${t.javaClass.simpleName})")
             if (CrashReportManager.isReportableError(t)) {
@@ -206,6 +232,8 @@ class PackConversionWorker(
         val notificationId = NOTIFICATION_ID_BASE + (id.hashCode() and 0x0FFF)
         cleanupStaleTempDirs()
 
+        var completedSuccessfully = false
+        var shouldCleanupLocalDir = true
         return try {
             val files = localDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
             val inputs = files.mapNotNull { file ->
@@ -269,6 +297,7 @@ class PackConversionWorker(
                 output.packs[index].pack.identifier
             }
             CrashReportManager.recordDiagnostic("Worker complete (mode=LOCAL, parts=${output.packs.size})")
+            completedSuccessfully = true
             Result.success(
                 Data.Builder()
                     .putString(KEY_STAGE, ConversionStage.COMPLETED.name)
@@ -282,7 +311,16 @@ class PackConversionWorker(
                     .build()
             )
         } catch (ce: CancellationException) {
+            shouldCleanupLocalDir = false
             throw ce
+        } catch (t: InvalidStickerPackException) {
+            CrashReportManager.recordDiagnostic("Worker aborted (mode=TELEGRAM, invalid_pack=${t.errorCode})")
+            Result.failure(
+                workDataOf(
+                    KEY_STAGE to ConversionStage.FAILED.name,
+                    KEY_ERROR to applicationContext.getString(R.string.error_invalid_sticker_pack)
+                )
+            )
         } catch (t: Throwable) {
             CrashReportManager.recordDiagnostic("Worker failed (mode=LOCAL, error=${t.javaClass.simpleName})")
             if (CrashReportManager.isReportableError(t)) {
@@ -295,7 +333,17 @@ class PackConversionWorker(
                 )
             )
         } finally {
-            localDir.deleteRecursively()
+            val currentStopReason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopReason else null
+            if (shouldDeleteLocalDirOnExit(
+                    completedSuccessfully = completedSuccessfully,
+                    shouldCleanupOnTerminalResult = shouldCleanupLocalDir,
+                    isStopped = isStopped,
+                    stopReason = currentStopReason,
+                    sdkInt = Build.VERSION.SDK_INT
+                )
+            ) {
+                localDir.deleteRecursively()
+            }
         }
     }
 
@@ -386,24 +434,10 @@ class PackConversionWorker(
     }
 
     private fun cleanupStaleTempDirs() {
-        val cutoff = System.currentTimeMillis() - 6 * 3600_000L
-        applicationContext.cacheDir.listFiles()?.forEach { child ->
-            val isStaleTemp = child.isDirectory &&
-                (child.name.startsWith("tg_import_") || child.name.startsWith("local_import_"))
-            if (isStaleTemp && child.lastModified() < cutoff) {
-                child.deleteRecursively()
-            }
-        }
-        File(applicationContext.cacheDir, "converter_tmp").listFiles()?.forEach { child ->
-            if (child.lastModified() < cutoff) {
-                child.deleteRecursively()
-            }
-        }
-        File(applicationContext.filesDir, "stickers").listFiles()?.forEach { child ->
-            if (child.isDirectory && child.name.startsWith(".staging_") && child.lastModified() < cutoff) {
-                child.deleteRecursively()
-            }
-        }
+        cleanupStaleCacheDirs(
+            cacheDir = applicationContext.cacheDir,
+            filesDir = applicationContext.filesDir
+        )
     }
 
     private fun ensureNotificationChannel() {
@@ -422,6 +456,7 @@ class PackConversionWorker(
 
     companion object {
         const val TAG_CONVERSION = "tg2wa_conversion"
+        const val UNIQUE_CONVERSION_WORK_NAME = "tg2wa_conversion_queue"
         const val CHANNEL_ID = "tg2wa_conversion"
         const val NOTIFICATION_ID_BASE = 4100
 
@@ -431,7 +466,59 @@ class PackConversionWorker(
         const val KEY_LOCAL_INPUT_DIR = "local_input_dir"
         const val MODE_TELEGRAM = "telegram"
         const val MODE_LOCAL = "local"
-        private const val PROGRESS_THROTTLE_MS = 175L
+        private const val PROGRESS_THROTTLE_MS = 600L
+        private const val STALE_TEMP_AGE_MS = 6 * 3600_000L
+
+        private val STALE_CACHE_SUBDIRS = listOf(
+            "converter_tmp",
+            "tg_preview",
+            "vault_scan_cache",
+            "media_export_tmp"
+        )
+
+        internal fun shouldDeleteLocalDirOnExit(
+            completedSuccessfully: Boolean,
+            shouldCleanupOnTerminalResult: Boolean,
+            isStopped: Boolean,
+            stopReason: Int?,
+            sdkInt: Int = Build.VERSION.SDK_INT
+        ): Boolean {
+            if (completedSuccessfully) return true
+            val explicitUserCancel = sdkInt >= Build.VERSION_CODES.S &&
+                stopReason == WorkInfo.STOP_REASON_CANCELLED_BY_APP
+            if (explicitUserCancel) return true
+            if (isStopped) return false
+            return shouldCleanupOnTerminalResult
+        }
+
+        internal fun cleanupStaleCacheDirs(
+            cacheDir: File,
+            filesDir: File,
+            nowMs: Long = System.currentTimeMillis()
+        ) {
+            val cutoff = nowMs - STALE_TEMP_AGE_MS
+            cacheDir.listFiles()?.forEach { child ->
+                val isStaleRootEntry =
+                    (child.isDirectory &&
+                        (child.name.startsWith("tg_import_") || child.name.startsWith("local_import_"))) ||
+                        child.name.startsWith("tray_pick_")
+                if (isStaleRootEntry && child.lastModified() < cutoff) {
+                    child.deleteRecursively()
+                }
+            }
+            for (subDirName in STALE_CACHE_SUBDIRS) {
+                File(cacheDir, subDirName).listFiles()?.forEach { child ->
+                    if (child.lastModified() < cutoff) {
+                        child.deleteRecursively()
+                    }
+                }
+            }
+            File(filesDir, "stickers").listFiles()?.forEach { child ->
+                if (child.isDirectory && child.name.startsWith(".staging_") && child.lastModified() < cutoff) {
+                    child.deleteRecursively()
+                }
+            }
+        }
         const val KEY_STAGE = "stage"
         const val KEY_PACK_NAME = "pack_name"
         const val KEY_PACK_TITLE = "pack_title"

@@ -77,19 +77,7 @@ object LocalMediaClassifier {
             }
         }
 
-        val cleanMime = mimeType?.lowercase().orEmpty()
-        val ext = file.extension.lowercase()
-        return when {
-            cleanMime == "image/gif" || ext == "gif" -> LocalMediaKind.ANIMATED_GIF
-            cleanMime == "video/webm" || ext == "webm" -> LocalMediaKind.VIDEO_WEBM
-            cleanMime == "video/mp4" || ext == "mp4" || ext == "m4v" -> LocalMediaKind.VIDEO_MP4
-            cleanMime == "image/webp" || ext == "webp" -> {
-                val info = WebpInspector.inspectWebp(file)
-                if (info?.isAnimated == true) LocalMediaKind.ANIMATED_WEBP else LocalMediaKind.STATIC_IMAGE
-            }
-            cleanMime.startsWith("image/") || ext in setOf("png", "jpg", "jpeg", "bmp", "heic", "heif") ->
-                LocalMediaKind.STATIC_IMAGE
-            else -> LocalMediaKind.UNSUPPORTED
-        }
+        // Only trust verified magic bytes; never fall back to spoofed file extensions
+        return LocalMediaKind.UNSUPPORTED
     }
 }

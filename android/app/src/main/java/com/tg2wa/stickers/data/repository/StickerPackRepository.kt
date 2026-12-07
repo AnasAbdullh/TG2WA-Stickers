@@ -18,6 +18,7 @@ import com.tg2wa.stickers.domain.converter.StaticWebpConverter
 import com.tg2wa.stickers.domain.converter.TgsVectorConverter
 import com.tg2wa.stickers.domain.converter.WebmVideoConverter
 import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
+import com.tg2wa.stickers.domain.export.StickerOutlineConfig
 import com.tg2wa.stickers.domain.metadata.ExistingPackSummary
 import com.tg2wa.stickers.domain.metadata.ResignDestinationMode
 import com.tg2wa.stickers.domain.metadata.ResignValidationResult
@@ -54,19 +55,32 @@ class StickerPackRepository(
     private val dao: StickerPackDao,
     private val apiClient: ProxyApiClient,
     private val conversionEngine: ConversionEngine,
-    private val resignProcessor: StickerResignProcessor? = null
+    private val resignProcessor: StickerResignProcessor? = null,
+    private val staticWebpConverter: StaticWebpConverter? = null,
+    private val webmVideoConverter: WebmVideoConverter? = null,
+    private val tgsVectorConverter: TgsVectorConverter? = null
 ) {
+    private val sharedTempRootDir: File by lazy {
+        File(context.cacheDir, "converter_tmp").apply { mkdirs() }
+    }
+    private val sharedFfmpegRunner: FFmpegKitRunner by lazy { FFmpegKitRunner() }
+    private val effectiveStaticWebpConverter: StaticWebpConverter by lazy {
+        staticWebpConverter ?: StaticWebpConverter(sharedFfmpegRunner, sharedTempRootDir)
+    }
+    private val effectiveWebmVideoConverter: WebmVideoConverter by lazy {
+        webmVideoConverter ?: WebmVideoConverter(sharedFfmpegRunner, sharedTempRootDir)
+    }
+    private val effectiveTgsVectorConverter: TgsVectorConverter by lazy {
+        tgsVectorConverter ?: TgsVectorConverter(sharedTempRootDir, sharedFfmpegRunner)
+    }
+
     private val effectiveResignProcessor: StickerResignProcessor by lazy {
-        resignProcessor ?: run {
-            val tmp = File(context.cacheDir, "converter_tmp").apply { mkdirs() }
-            val runner = FFmpegKitRunner()
-            StickerResignProcessor(
-                staticWebpConverter = StaticWebpConverter(runner, tmp),
-                webmVideoConverter = WebmVideoConverter(runner, tmp),
-                ffmpegRunner = runner,
-                tempRootDir = tmp
-            )
-        }
+        resignProcessor ?: StickerResignProcessor(
+            staticWebpConverter = effectiveStaticWebpConverter,
+            webmVideoConverter = effectiveWebmVideoConverter,
+            ffmpegRunner = sharedFfmpegRunner,
+            tempRootDir = sharedTempRootDir
+        )
     }
 
     val permanentStickersDir: File
@@ -86,14 +100,14 @@ class StickerPackRepository(
 
     suspend fun fetchTelegramPack(
         packNameOrUrl: String,
-        baseUrl: String,
+        baseUrl: String = ProxyApiClient.AUTO_PROXY_URL,
         botToken: String = ""
     ): TelegramPackDto =
         apiClient.fetchStickerSet(packNameOrUrl, baseUrl, botToken)
 
     suspend fun importAndConvertPack(
         packDto: TelegramPackDto,
-        baseUrl: String,
+        baseUrl: String = ProxyApiClient.AUTO_PROXY_URL,
         tempDir: File,
         botToken: String = "",
         publisher: String = ConversionEngine.DEFAULT_PUBLISHER,
@@ -206,21 +220,15 @@ class StickerPackRepository(
         targetAnimated: Boolean,
         outputFile: File
     ): Result<File> = withContext(Dispatchers.Default) {
-        val tmpRoot = File(context.cacheDir, "converter_tmp").apply { mkdirs() }
-        val runner = FFmpegKitRunner()
-        val staticConverter = StaticWebpConverter(runner, tmpRoot)
-        val webmConverter = WebmVideoConverter(runner, tmpRoot)
-        val tgsConverter = TgsVectorConverter(tmpRoot, runner)
-
         when {
             !downloaded.format.isAnimated && targetAnimated ->
-                staticConverter.convertToSingleFrameAnimatedWebp(downloaded.file, outputFile)
+                effectiveStaticWebpConverter.convertToSingleFrameAnimatedWebp(downloaded.file, outputFile)
             downloaded.format == StickerFormat.STATIC_WEBP ->
-                staticConverter.convert(downloaded.file, outputFile)
+                effectiveStaticWebpConverter.convert(downloaded.file, outputFile)
             downloaded.format == StickerFormat.VIDEO_WEBM ->
-                webmConverter.convert(downloaded.file, outputFile)
+                effectiveWebmVideoConverter.convert(downloaded.file, outputFile)
             downloaded.format == StickerFormat.ANIMATED_TGS ->
-                tgsConverter.convert(downloaded.file, outputFile)
+                effectiveTgsVectorConverter.convert(downloaded.file, outputFile)
             else -> Result.failure(IllegalStateException("Unsupported format"))
         }
     }
@@ -229,6 +237,7 @@ class StickerPackRepository(
         packTitle: String,
         publisher: String,
         inputs: List<ReSignStickerInput>,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<List<StickerPackEntity>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -286,7 +295,8 @@ class StickerPackRepository(
                                 publisher = cleanPublisher,
                                 packId = chunk.identifier
                             ),
-                            isAnimated = chunk.animatedStickerPack
+                            isAnimated = chunk.animatedStickerPack,
+                            outlineConfig = outlineConfig
                         ).getOrThrow()
 
                         if (firstStickerFile == null) firstStickerFile = outFile
@@ -352,6 +362,7 @@ class StickerPackRepository(
     suspend fun appendStickersToExistingPack(
         packIdentifier: String,
         inputs: List<ReSignStickerInput>,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<StickerPackEntity> = withContext(Dispatchers.IO) {
         runCatching {
@@ -401,7 +412,8 @@ class StickerPackRepository(
                             publisher = existingPack.publisher,
                             packId = existingPack.identifier
                         ),
-                        isAnimated = existingPack.animatedStickerPack
+                        isAnimated = existingPack.animatedStickerPack,
+                        outlineConfig = outlineConfig
                     ).getOrThrow()
 
                     val finalFile = File(packDir, candidateName)
@@ -645,9 +657,12 @@ class StickerPackRepository(
             val rawName = newName.trim().ifEmpty { existing.name }.take(128)
             val cleanBaseName = PackGroupHelper.extractBaseTitle(rawName).ifEmpty { rawName }.take(128)
 
-            val allPacks = dao.getAllPacksWithStickers()
-            val siblings = allPacks.map { it.pack }.filter {
-                it.sourceTelegramName == existing.sourceTelegramName && existing.sourceTelegramName.isNotBlank()
+            val siblings = if (existing.sourceTelegramName.isNotBlank()) {
+                PackGroupHelper.sortPackEntities(
+                    dao.getPackEntitiesBySourceTelegramName(existing.sourceTelegramName)
+                )
+            } else {
+                listOf(existing)
             }
 
             val targets = if (siblings.size > 1) siblings else listOf(existing)
@@ -783,9 +798,8 @@ class StickerPackRepository(
 
             // Apply updated tray icon uniformly across sibling parts in multi-part groups
             if (existing.sourceTelegramName.isNotBlank()) {
-                val siblings = dao.getAllPacksWithStickers()
-                    .map { it.pack }
-                    .filter { it.sourceTelegramName == existing.sourceTelegramName && it.identifier != identifier }
+                val siblings = dao.getPackEntitiesBySourceTelegramName(existing.sourceTelegramName)
+                    .filter { it.identifier != identifier }
                 for (sibling in siblings) {
                     val siblingDir = File(permanentStickersDir, sibling.identifier).apply { mkdirs() }
                     val siblingTrayFile = File(siblingDir, newFileName)

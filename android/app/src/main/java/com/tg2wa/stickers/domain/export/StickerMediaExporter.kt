@@ -1,7 +1,9 @@
 package com.tg2wa.stickers.domain.export
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -12,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.LottieDrawable
 import com.tg2wa.stickers.domain.converter.FFmpegKitRunner
@@ -136,6 +139,9 @@ object DefaultMediaStoreWriter : MediaStoreWriter {
         fileName: String,
         format: MediaExportFormat
     ): Uri? {
+        if (!hasLegacyWritePermission(context)) {
+            throw SecurityException("WRITE_EXTERNAL_STORAGE permission required on Android 8-9")
+        }
         val rootType = when (format) {
             MediaExportFormat.PNG, MediaExportFormat.GIF -> Environment.DIRECTORY_PICTURES
             MediaExportFormat.MP4 -> Environment.DIRECTORY_MOVIES
@@ -158,7 +164,18 @@ object DefaultMediaStoreWriter : MediaStoreWriter {
         return Uri.fromFile(dest)
     }
 
-    private fun sanitizeBaseName(raw: String): String {
+    internal fun hasLegacyWritePermission(
+        context: Context,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): Boolean {
+        if (sdkInt >= Build.VERSION_CODES.Q) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    internal fun sanitizeBaseName(raw: String): String {
         val cleaned = raw.trim()
             .replace(Regex("""[\\/:*?"<>|]+"""), "_")
             .replace(Regex("""\s+"""), "_")
@@ -177,6 +194,7 @@ class StickerMediaExporter(
     suspend fun exportBatch(
         sources: List<ExportableStickerSource>,
         format: MediaExportFormat,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<MediaExportBatchResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -184,21 +202,31 @@ class StickerMediaExporter(
             val workDir = File(tempRootDir, "batch_${UUID.randomUUID()}").apply { mkdirs() }
             try {
                 val savedUris = mutableListOf<Uri>()
+                val usedDisplayNames = HashSet<String>()
                 var skipped = 0
                 val total = sources.size
                 sources.forEachIndexed { index, source ->
                     coroutineContext.ensureActive()
                     val tempOut = File(workDir, "out_$index.${format.extension}")
-                    val rendered = exportSingleToFile(source.file, format, tempOut)
+                    val rendered = exportSingleToFile(source.file, format, tempOut, outlineConfig)
                     if (rendered.isSuccess && tempOut.exists() && tempOut.length() > 0L) {
-                        val savedUri = runCatching {
+                        val exportName = resolveUniqueDisplayName(
+                            rawDisplayName = source.displayName,
+                            fallbackIndex = index + 1,
+                            usedNames = usedDisplayNames
+                        )
+                        val savedUri = try {
                             mediaStoreWriter.saveFileToGallery(
                                 context = context,
                                 sourceFile = tempOut,
-                                displayName = "${source.displayName}_${index + 1}",
+                                displayName = exportName,
                                 format = format
                             )
-                        }.getOrNull()
+                        } catch (se: SecurityException) {
+                            throw se
+                        } catch (_: Throwable) {
+                            null
+                        }
                         if (savedUri != null) {
                             savedUris += savedUri
                         } else {
@@ -230,7 +258,8 @@ class StickerMediaExporter(
     suspend fun exportSingleToFile(
         sourceFile: File,
         format: MediaExportFormat,
-        outputFile: File
+        outputFile: File,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig()
     ): Result<File> = withContext(Dispatchers.Default) {
         runCatching {
             if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() == 0L) {
@@ -239,7 +268,7 @@ class StickerMediaExporter(
             outputFile.parentFile?.mkdirs()
 
             when (format) {
-                MediaExportFormat.PNG -> exportLosslessPng(sourceFile, outputFile)
+                MediaExportFormat.PNG -> exportLosslessPng(sourceFile, outputFile, outlineConfig)
                 MediaExportFormat.GIF -> exportAnimatedMedia(sourceFile, MediaExportFormat.GIF, outputFile)
                 MediaExportFormat.MP4 -> exportAnimatedMedia(sourceFile, MediaExportFormat.MP4, outputFile)
             }
@@ -247,7 +276,11 @@ class StickerMediaExporter(
         }
     }
 
-    private fun exportLosslessPng(sourceFile: File, outputFile: File) {
+    private fun exportLosslessPng(
+        sourceFile: File,
+        outputFile: File,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig()
+    ) {
         val kind = classifySource(sourceFile)
         val decoded: Bitmap = when (kind) {
             SourceKind.TGS -> renderTgsFirstFrame(sourceFile)
@@ -257,16 +290,24 @@ class StickerMediaExporter(
             SourceKind.IMAGE -> decodeImageBitmap(sourceFile)
         } ?: error("Failed to decode sticker for PNG export: ${sourceFile.name}")
 
-        val fullRes = ensureArgb8888FullResolution(decoded)
-        if (fullRes !== decoded) decoded.recycle()
+        val rendered = try {
+            StickerOutlineProcessor.applyStickerOutline(
+                source = decoded,
+                strokeWidthPx = outlineConfig.preset.strokeWidthPx,
+                strokeColor = outlineConfig.color.argb,
+                targetSize = WhatsAppValidationSpec.STICKER_DIMENSION
+            )
+        } finally {
+            decoded.recycle()
+        }
         try {
             outputFile.outputStream().use { out ->
-                if (!fullRes.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                if (!rendered.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                     error("Bitmap PNG compression failed")
                 }
             }
         } finally {
-            fullRes.recycle()
+            rendered.recycle()
         }
     }
 
@@ -571,6 +612,26 @@ class StickerMediaExporter(
                 addAll(encoderArgs(encoder))
                 add(outputFile.absolutePath)
             }.toTypedArray()
+        }
+
+        internal fun resolveUniqueDisplayName(
+            rawDisplayName: String,
+            fallbackIndex: Int,
+            usedNames: MutableSet<String>
+        ): String {
+            val base = rawDisplayName.trim().ifBlank { "sticker_$fallbackIndex" }
+            val normalizedKey = base.lowercase(Locale.ROOT)
+            if (usedNames.add(normalizedKey)) {
+                return base
+            }
+            var suffix = 2
+            while (true) {
+                val candidate = "${base}_$suffix"
+                if (usedNames.add(candidate.lowercase(Locale.ROOT))) {
+                    return candidate
+                }
+                suffix++
+            }
         }
 
         private fun encoderArgs(encoder: Mp4Encoder): List<String> = when (encoder) {

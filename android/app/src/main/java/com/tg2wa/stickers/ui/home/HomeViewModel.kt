@@ -14,6 +14,7 @@ import com.tg2wa.stickers.R
 import com.tg2wa.stickers.SavedTelegramPackRecord
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.data.remote.ProxyApiClient
+import com.tg2wa.stickers.domain.converter.MediaFileValidator
 import com.tg2wa.stickers.domain.model.ConversionProgress
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.model.StickerPack
@@ -24,6 +25,7 @@ import com.tg2wa.stickers.reporting.ReportSendException
 import com.tg2wa.stickers.reporting.UserIssueDiagnosticContext
 import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.LatestReleaseInfo
+import com.tg2wa.stickers.update.RemoteNotice
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.UriMediaCopier
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
@@ -31,6 +33,9 @@ import com.tg2wa.stickers.worker.PackConversionWorker
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -38,11 +43,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -80,6 +88,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val proxySettings = app.container.proxySettings
     private val backupManager = app.container.backupManager
     private val updateChecker = app.container.updateChecker
+    private val remoteNoticeFetcher = app.container.remoteNoticeFetcher
     private val crashReportManager = app.container.crashReportManager
     private val workManager = WorkManager.getInstance(application)
 
@@ -104,6 +113,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _autoCrashReportingEnabled = MutableStateFlow(proxySettings.isAutoCrashReportingEnabled())
     val autoCrashReportingEnabled: StateFlow<Boolean> = _autoCrashReportingEnabled.asStateFlow()
 
+    val developerNoticesEnabled: StateFlow<Boolean> = proxySettings.developerNoticesEnabledFlow
+    val privacyOnboardingCompleted: StateFlow<Boolean> = proxySettings.privacyOnboardingCompletedFlow
+
     private val _themeMode = MutableStateFlow(proxySettings.getThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
@@ -120,6 +132,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     val conversionProgress: StateFlow<ConversionProgress> = _conversionProgress.asStateFlow()
 
     private val _whitelistRefreshTick = MutableStateFlow(0)
+    private val _whitelistCache = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private var lastForcedWhitelistTick = 0
     private val _feedbackMessage = MutableStateFlow<String?>(null)
     val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
 
@@ -128,6 +142,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _availableUpdate = MutableStateFlow<LatestReleaseInfo?>(null)
     val availableUpdate: StateFlow<LatestReleaseInfo?> = _availableUpdate.asStateFlow()
+
+    private val _bannerUpdate = MutableStateFlow<LatestReleaseInfo?>(null)
+    val bannerUpdate: StateFlow<LatestReleaseInfo?> = _bannerUpdate.asStateFlow()
+
+    private val _activeNotice = MutableStateFlow<RemoteNotice?>(null)
+    val activeNotice: StateFlow<RemoteNotice?> = _activeNotice.asStateFlow()
 
     private val _isCheckingForUpdates = MutableStateFlow(false)
     val isCheckingForUpdates: StateFlow<Boolean> = _isCheckingForUpdates.asStateFlow()
@@ -139,12 +159,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     val packs: StateFlow<List<StickerPack>> = combine(
         repository.observeAllPacks(),
-        _whitelistRefreshTick
-    ) { list, _ ->
-        withContext(Dispatchers.IO) {
-            list.map { pack ->
-                pack.copy(isAddedToWhatsApp = WhitelistCheck.isWhitelisted(app, pack.identifier))
-            }
+        _whitelistCache
+    ) { list, cache ->
+        list.map { pack ->
+            pack.copy(isAddedToWhatsApp = cache[pack.identifier] ?: false)
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -171,8 +189,54 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var observeJob: Job? = null
 
     init {
+        observeWhitelistStatuses()
         restoreActiveConversionIfRunning()
         checkForUpdatesInBackground()
+        if (proxySettings.isDeveloperNoticesEnabled()) {
+            fetchRemoteNoticeInBackground()
+        }
+    }
+
+    private fun observeWhitelistStatuses() {
+        viewModelScope.launch {
+            combine(repository.observeAllPacks(), _whitelistRefreshTick) { list, tick ->
+                list to tick
+            }.collectLatest { (list, tick) ->
+                val forceRefresh = tick != lastForcedWhitelistTick
+                lastForcedWhitelistTick = tick
+                val currentIds = list.map { it.identifier }.toSet()
+                val currentCache = _whitelistCache.value
+                val pruned = currentCache.filterKeys { it in currentIds }
+                if (pruned.size != currentCache.size) {
+                    _whitelistCache.value = pruned
+                }
+                val idsToCheck = if (forceRefresh) {
+                    list.map { it.identifier }
+                } else {
+                    list.map { it.identifier }.filter { it !in pruned }
+                }
+                if (idsToCheck.isEmpty()) return@collectLatest
+
+                val resolved = withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        val semaphore = Semaphore(4)
+                        idsToCheck.map { id ->
+                            async {
+                                semaphore.withPermit {
+                                    id to WhitelistCheck.isWhitelisted(app, id)
+                                }
+                            }
+                        }.awaitAll().toMap()
+                    }
+                }
+                val updated = _whitelistCache.value.toMutableMap().apply {
+                    putAll(resolved)
+                }.filterKeys { it in currentIds }
+                if (updated != _whitelistCache.value) {
+                    _whitelistCache.value = updated
+                }
+            }
+        }
     }
 
     private fun restoreActiveConversionIfRunning() {
@@ -261,6 +325,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
         proxySettings.setProxyBaseUrl(cleanedUrl)
         proxySettings.setCustomBotToken(newBotToken)
+        app.container.proxyRouter.resetCooldown()
         _proxyBaseUrl.value = proxySettings.getProxyBaseUrl()
         _customBotToken.value = proxySettings.getCustomBotToken()
         _feedbackMessage.value = app.getString(R.string.settings_saved)
@@ -269,6 +334,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetProxyBaseUrl(): String {
         val defaultUrl = proxySettings.resetProxyBaseUrl()
+        app.container.proxyRouter.resetCooldown()
         _proxyBaseUrl.value = defaultUrl
         _feedbackMessage.value = app.getString(R.string.proxy_reset_done)
         return defaultUrl
@@ -425,18 +491,26 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         viewModelScope.launch {
+            val validUris = withContext(Dispatchers.IO) {
+                uris.filter { MediaFileValidator.isValidSupportedMedia(app, it) }
+            }
+            if (validUris.isEmpty()) {
+                _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
+                _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
+                return@launch
+            }
+            if (validUris.size < uris.size) {
+                _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
+            }
+
             val stagedDir = File(app.cacheDir, "local_import_${UUID.randomUUID()}")
             val copiedFiles = withContext(Dispatchers.IO) {
-                UriMediaCopier.copyUrisToDirectory(app, uris, stagedDir)
+                UriMediaCopier.copyUrisToDirectory(app, validUris, stagedDir)
             }
             if (copiedFiles.isEmpty()) {
                 stagedDir.deleteRecursively()
-                _conversionProgress.value = ConversionProgress(
-                    packName = sourceKey,
-                    packTitle = packTitle,
-                    stage = ConversionStage.FAILED,
-                    errorMessage = app.getString(R.string.local_no_supported_files)
-                )
+                _conversionProgress.value = ConversionProgress(stage = ConversionStage.IDLE)
+                _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
                 return@launch
             }
 
@@ -458,8 +532,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             workManager.enqueueUniqueWork(
-                "tg2wa_import_$sourceKey",
-                ExistingWorkPolicy.REPLACE,
+                PackConversionWorker.UNIQUE_CONVERSION_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
             observeWork(request.id)
@@ -484,7 +558,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             .setInputData(
                 workDataOf(
                     PackConversionWorker.KEY_PACK_INPUT to parsed,
-                    PackConversionWorker.KEY_PROXY_URL to proxySettings.getProxyBaseUrl()
+                    PackConversionWorker.KEY_PROXY_URL to proxySettings.getCustomProxyBaseUrl().orEmpty()
                 )
             )
             .build()
@@ -499,8 +573,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         workManager.enqueueUniqueWork(
-            "tg2wa_import_$parsed",
-            ExistingWorkPolicy.REPLACE,
+            PackConversionWorker.UNIQUE_CONVERSION_WORK_NAME,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request
         )
 
@@ -632,11 +706,51 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val outcome = updateChecker.checkForUpdates(ignoreIgnoredPreference = false)
             if (outcome is UpdateCheckOutcome.UpdateAvailable) {
                 _availableUpdate.value = outcome.release
+                if (!updateChecker.isBannerDismissed(outcome.release.resolvedTagName)) {
+                    _bannerUpdate.value = outcome.release
+                }
                 _inlineUpdateState.value = InlineUpdateState.UpdateAvailable(outcome.release)
                 CrashReportManager.recordDiagnostic("update: available v${outcome.release.resolvedVersion}")
             } else if (outcome is UpdateCheckOutcome.UpToDate) {
                 _inlineUpdateState.value = InlineUpdateState.UpToDate(BuildConfig.VERSION_NAME)
             }
+        }
+    }
+
+    private fun fetchRemoteNoticeInBackground() {
+        if (!proxySettings.isDeveloperNoticesEnabled()) {
+            _activeNotice.value = null
+            return
+        }
+        viewModelScope.launch {
+            val notice = remoteNoticeFetcher.fetchActiveNotice()
+            if (notice != null && proxySettings.isDeveloperNoticesEnabled()) {
+                _activeNotice.value = notice
+            }
+        }
+    }
+
+    fun setDeveloperNoticesEnabled(enabled: Boolean) {
+        proxySettings.setDeveloperNoticesEnabled(enabled)
+        if (enabled) {
+            fetchRemoteNoticeInBackground()
+        } else {
+            _activeNotice.value = null
+        }
+    }
+
+    fun completePrivacyOnboarding(
+        crashReportsEnabled: Boolean,
+        developerNoticesEnabled: Boolean
+    ) {
+        proxySettings.setAutoCrashReportingEnabled(crashReportsEnabled)
+        _autoCrashReportingEnabled.value = crashReportsEnabled
+        proxySettings.setDeveloperNoticesEnabled(developerNoticesEnabled)
+        proxySettings.setPrivacyOnboardingCompleted(true)
+        if (developerNoticesEnabled) {
+            fetchRemoteNoticeInBackground()
+        } else {
+            _activeNotice.value = null
         }
     }
 
@@ -674,7 +788,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun ignoreAvailableUpdate(release: LatestReleaseInfo) {
         updateChecker.ignoreVersion(release.resolvedVersion)
+        updateChecker.dismissBanner(release.resolvedTagName)
         _availableUpdate.value = null
+        _bannerUpdate.value = null
+    }
+
+    fun dismissUpdateBanner(release: LatestReleaseInfo) {
+        updateChecker.dismissBanner(release.resolvedTagName)
+        _bannerUpdate.value = null
+    }
+
+    fun dismissNotice(notice: RemoteNotice) {
+        remoteNoticeFetcher.dismissNotice(notice.id)
+        _activeNotice.value = null
     }
 
     fun dismissUpdateDialog() {

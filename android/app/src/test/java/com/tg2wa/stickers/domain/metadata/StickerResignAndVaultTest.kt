@@ -349,6 +349,19 @@ class StickerResignAndVaultTest {
         assertEquals(0, safOutcome.deletedCount)
         assertEquals(2, safOutcome.failedCount)
 
+        // Simulate mixed SAF deletion where index 0 fails, index 1 succeeds, index 2 fails
+        val uri0 = Uri.parse("content://com.android.externalstorage.documents/document/0")
+        val uri1 = Uri.parse("content://com.android.externalstorage.documents/document/1")
+        val uri2 = Uri.parse("content://com.android.externalstorage.documents/document/2")
+        val partialOutcome = VaultStickerScanner.deleteSafDocumentsSafely(
+            context = context,
+            uris = listOf(uri0, uri1, uri2),
+            deleteDocumentFn = { _, uri -> uri == uri1 }
+        )
+        assertEquals(1, partialOutcome.deletedCount)
+        assertEquals(2, partialOutcome.failedCount)
+        assertEquals(setOf(uri1), partialOutcome.deletedUris)
+
         // Newly created pack remains intact and usable in Room & disk
         val stored = withContext(Dispatchers.IO) { dao.getPackWithStickers(created.single().identifier) }
         assertNotNull(stored)

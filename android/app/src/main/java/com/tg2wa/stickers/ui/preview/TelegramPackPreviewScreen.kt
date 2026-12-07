@@ -432,8 +432,9 @@ fun TelegramPackPreviewScreen(
         isExporting = isExportingMedia,
         exportCurrent = exportProgress.first,
         exportTotal = exportProgress.second,
-        onSelectFormat = { format ->
-            viewModel.exportSelectedMedia(format) {
+        previewFile = selectedItems.firstOrNull()?.downloadedFile,
+        onSelectFormat = { format, outlineConfig ->
+            viewModel.exportSelectedMedia(format, outlineConfig) {
                 showExportSheet = false
             }
         },

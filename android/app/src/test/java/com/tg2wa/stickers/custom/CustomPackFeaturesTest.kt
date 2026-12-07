@@ -11,11 +11,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
+import android.os.Build
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.WorkInfo
+import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.ProxySettingsStore
 import com.tg2wa.stickers.data.backup.BackupManager
+import com.tg2wa.stickers.data.backup.BackupManifest
 import com.tg2wa.stickers.data.local.AppDatabase
 import com.tg2wa.stickers.data.local.StickerEntity
 import com.tg2wa.stickers.data.local.StickerPackEntity
@@ -43,6 +47,8 @@ import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
+import com.tg2wa.stickers.domain.vault.VaultSortOrder
+import com.tg2wa.stickers.domain.vault.VaultStickerItem
 import com.tg2wa.stickers.domain.vault.VaultStickerScanner
 import com.tg2wa.stickers.ui.vault.VaultSelectionState
 import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
@@ -55,6 +61,7 @@ import com.tg2wa.stickers.update.LatestReleaseInfo
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.IncomingShareAction
 import com.tg2wa.stickers.util.ShareIntentParser
+import com.tg2wa.stickers.worker.PackConversionWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -62,6 +69,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
@@ -1020,6 +1029,187 @@ class CustomPackFeaturesTest {
         assertFalse(exited.isSelectionMode)
         assertTrue(exited.selectedIds.isEmpty())
         assertEquals(null, exited.singleActionItemId)
+    }
+
+    @Test
+    fun `ProxySettingsStore defaults crash reports OFF, developer notices ON, and persists privacy onboarding`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("tg2wa_settings", Context.MODE_PRIVATE).edit().clear().commit()
+        val store = ProxySettingsStore(context)
+
+        assertFalse(store.isAutoCrashReportingEnabled())
+        assertTrue(store.isDeveloperNoticesEnabled())
+        assertFalse(store.isPrivacyOnboardingCompleted())
+
+        // Simulate user toggling options in onboarding and continuing
+        store.setAutoCrashReportingEnabled(true)
+        store.setDeveloperNoticesEnabled(false)
+        store.setPrivacyOnboardingCompleted(true)
+
+        val reloaded = ProxySettingsStore(context)
+        assertTrue(reloaded.isAutoCrashReportingEnabled())
+        assertFalse(reloaded.isDeveloperNoticesEnabled())
+        assertTrue(reloaded.isPrivacyOnboardingCompleted())
+    }
+
+    @Test
+    fun `VaultStickerScanner sortItems orders by NEWEST, OLDEST, and SIGNATURE with missing signatures last`() {
+        val dummyFile = tempFolder.newFile("dummy.webp")
+        val items = listOf(
+            VaultStickerItem(
+                id = "no_sig_new",
+                displayName = "a.webp",
+                cachedFile = dummyFile,
+                sourceUri = null,
+                isAnimated = false,
+                publisher = "   \n ",
+                packName = null,
+                packId = null,
+                sizeBytes = 100L,
+                lastModified = 3000L
+            ),
+            VaultStickerItem(
+                id = "beta_old",
+                displayName = "b.webp",
+                cachedFile = dummyFile,
+                sourceUri = null,
+                isAnimated = false,
+                publisher = "Beta Pack",
+                packName = null,
+                packId = null,
+                sizeBytes = 100L,
+                lastModified = 1000L
+            ),
+            VaultStickerItem(
+                id = "alpha_mid",
+                displayName = "c.webp",
+                cachedFile = dummyFile,
+                sourceUri = null,
+                isAnimated = false,
+                publisher = "alpha pack",
+                packName = null,
+                packId = null,
+                sizeBytes = 100L,
+                lastModified = 2000L
+            )
+        )
+
+        val newest = VaultStickerScanner.sortItems(items, VaultSortOrder.NEWEST)
+        assertEquals(listOf("no_sig_new", "alpha_mid", "beta_old"), newest.map { it.id })
+
+        val oldest = VaultStickerScanner.sortItems(items, VaultSortOrder.OLDEST)
+        assertEquals(listOf("beta_old", "alpha_mid", "no_sig_new"), oldest.map { it.id })
+
+        val bySig = VaultStickerScanner.sortItems(items, VaultSortOrder.SIGNATURE)
+        assertEquals(listOf("alpha_mid", "beta_old", "no_sig_new"), bySig.map { it.id })
+    }
+
+    @Test
+    fun `BackupManager restoreBackup rejects entry-limit zip bomb and unsupported schemaVersion`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val backupManager = BackupManager(context, db.stickerPackDao())
+
+        // Unsupported schemaVersion
+        val futureZipOut = ByteArrayOutputStream()
+        ZipOutputStream(futureZipOut).use { zos ->
+            val badManifest = Json.encodeToString(BackupManifest(schemaVersion = 99))
+            zos.putNextEntry(ZipEntry(BackupManager.MANIFEST_FILE_NAME))
+            zos.write(badManifest.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val schemaErr = backupManager.restoreBackup(ByteArrayInputStream(futureZipOut.toByteArray()))
+        assertTrue(schemaErr.isFailure)
+
+        // Exceeds MAX_RESTORE_ENTRIES
+        val bombZipOut = ByteArrayOutputStream()
+        ZipOutputStream(bombZipOut).use { zos ->
+            val manifestBytes = Json.encodeToString(BackupManifest(schemaVersion = 1)).toByteArray(Charsets.UTF_8)
+            zos.putNextEntry(ZipEntry(BackupManager.MANIFEST_FILE_NAME))
+            zos.write(manifestBytes)
+            zos.closeEntry()
+            for (i in 0..BackupManager.MAX_RESTORE_ENTRIES) {
+                zos.putNextEntry(ZipEntry("files/p/s_$i.txt"))
+                zos.write(1)
+                zos.closeEntry()
+            }
+        }
+        val bombErr = backupManager.restoreBackup(ByteArrayInputStream(bombZipOut.toByteArray()))
+        assertTrue(bombErr.isFailure)
+        assertTrue(bombErr.exceptionOrNull() is SecurityException)
+    }
+
+    @Test
+    fun `PackConversionWorker preserves localDir on OS stop and prunes expanded cache dirs`() {
+        // OS stop/reschedule preserves localDir; terminal completion and explicit cancel clean up
+        assertFalse(
+            PackConversionWorker.shouldDeleteLocalDirOnExit(
+                completedSuccessfully = false,
+                shouldCleanupOnTerminalResult = true,
+                isStopped = true,
+                stopReason = WorkInfo.STOP_REASON_TIMEOUT,
+                sdkInt = Build.VERSION_CODES.S
+            )
+        )
+        assertTrue(
+            PackConversionWorker.shouldDeleteLocalDirOnExit(
+                completedSuccessfully = true,
+                shouldCleanupOnTerminalResult = true,
+                isStopped = true,
+                stopReason = WorkInfo.STOP_REASON_TIMEOUT,
+                sdkInt = Build.VERSION_CODES.S
+            )
+        )
+        assertTrue(
+            PackConversionWorker.shouldDeleteLocalDirOnExit(
+                completedSuccessfully = false,
+                shouldCleanupOnTerminalResult = false,
+                isStopped = true,
+                stopReason = WorkInfo.STOP_REASON_CANCELLED_BY_APP,
+                sdkInt = Build.VERSION_CODES.S
+            )
+        )
+
+        val now = 100_000_000L
+        val oldTime = now - 7 * 3600_000L
+        val freshTime = now - 1000L
+
+        val fakeCache = tempFolder.newFolder("w_cache")
+        val fakeFiles = tempFolder.newFolder("w_files")
+        val staleTray = File(fakeCache, "tray_pick_1.png").apply { writeText("old"); setLastModified(oldTime) }
+        val freshTray = File(fakeCache, "tray_pick_2.png").apply { writeText("new"); setLastModified(freshTime) }
+        val stalePreview = File(fakeCache, "tg_preview/old.webp").apply {
+            parentFile?.mkdirs(); writeText("old"); setLastModified(oldTime)
+        }
+        val staleVault = File(fakeCache, "vault_scan_cache/old.webp").apply {
+            parentFile?.mkdirs(); writeText("old"); setLastModified(oldTime)
+        }
+        val staleExport = File(fakeCache, "media_export_tmp/old.gif").apply {
+            parentFile?.mkdirs(); writeText("old"); setLastModified(oldTime)
+        }
+        val freshExport = File(fakeCache, "media_export_tmp/fresh.gif").apply {
+            parentFile?.mkdirs(); writeText("new"); setLastModified(freshTime)
+        }
+
+        PackConversionWorker.cleanupStaleCacheDirs(fakeCache, fakeFiles, nowMs = now)
+
+        assertFalse(staleTray.exists())
+        assertTrue(freshTray.exists())
+        assertFalse(stalePreview.exists())
+        assertFalse(staleVault.exists())
+        assertFalse(staleExport.exists())
+        assertTrue(freshExport.exists())
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ProxySettingsStore(context)
+        store.setProxyBaseUrl(BuildConfig.TG2WA_PROXY_BASE_URL)
+        assertEquals(null, store.getCustomProxyBaseUrl())
+        store.setProxyBaseUrl("https://custom.example.com")
+        assertEquals("https://custom.example.com", store.getCustomProxyBaseUrl())
+        val resetUrl = store.resetProxyBaseUrl()
+        assertEquals(BuildConfig.TG2WA_PROXY_BASE_URL, resetUrl)
+        assertEquals(null, store.getCustomProxyBaseUrl())
+        assertEquals(BuildConfig.PROXY_BASE_URL, store.getProxyBaseUrl())
     }
 
     private fun createEngine(root: File): ConversionEngine {

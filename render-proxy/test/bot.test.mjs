@@ -579,3 +579,145 @@ test("createTelegramBot throttles progress editMessageText to >= 3500 ms and pre
     assert.equal(Buffer.compare(entryBuf, stickerBuffers[i]), 0);
   }
 });
+
+test("chunkArray uses balanced splitting matching PackSplitter minLastChunk", () => {
+  const mk = (n) => Array.from({ length: n }, (_, i) => i);
+
+  assert.deepEqual(
+    chunkArray(mk(31), 30).map((c) => c.length),
+    [28, 3]
+  );
+  assert.deepEqual(
+    chunkArray(mk(32), 30).map((c) => c.length),
+    [29, 3]
+  );
+  assert.deepEqual(
+    chunkArray(mk(30), 30).map((c) => c.length),
+    [30]
+  );
+  assert.deepEqual(
+    chunkArray(mk(61), 30).map((c) => c.length),
+    [30, 28, 3]
+  );
+  assert.deepEqual(
+    chunkArray(mk(11), 10, 2).map((c) => c.length),
+    [9, 2]
+  );
+});
+
+test("convertToStickerWebp guarantees output <= 100 KB for high-entropy images", async () => {
+  const noisyRaw = crypto.randomBytes(512 * 512 * 4);
+  const noisyPng = await sharp(noisyRaw, {
+    raw: { width: 512, height: 512, channels: 4 },
+  })
+    .png()
+    .toBuffer();
+
+  const webpBuf = await convertToStickerWebp(noisyPng);
+  assert.ok(
+    webpBuf.length <= 100 * 1024,
+    `Expected <= 102400 bytes, got ${webpBuf.length}`
+  );
+  const meta = await sharp(webpBuf).metadata();
+  assert.equal(meta.format, "webp");
+  assert.equal(meta.width, 512);
+  assert.equal(meta.height, 512);
+});
+
+test("registerTelegramWebhook falls back to TELEGRAM_BOT_TOKEN when BOT_TOKEN is unset", async () => {
+  const calledUrls = [];
+  const mockFetch = async (url) => {
+    calledUrls.push(String(url));
+    return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+  };
+
+  await registerTelegramWebhook(
+    {
+      TELEGRAM_BOT_TOKEN: "fallback_secret_token",
+      WEBHOOK_URL: "https://example.onrender.com",
+    },
+    mockFetch
+  );
+
+  assert.equal(calledUrls.length, 1);
+  assert.ok(calledUrls[0].includes("/botfallback_secret_token/setWebhook"));
+});
+
+test("failed getStickerSet requests do not consume user rate-limit quota", async () => {
+  const pngBuf = await makeSamplePngBuffer(64, 64);
+  const messages = [];
+  let fakeNow = 10_000_000;
+
+  const mockFetch = async (url, init) => {
+    const s = String(url);
+    if (s.includes("/getStickerSet")) {
+      const parsed = new URL(s);
+      const name = parsed.searchParams.get("name");
+      if (name?.startsWith("Missing")) {
+        return new Response(
+          JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: STICKERSET_INVALID" }),
+          { status: 400 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: {
+            name,
+            title: name,
+            stickers: [
+              { file_id: "STK_1", file_unique_id: "U1", is_animated: false, is_video: false },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/getFile")) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { file_path: "stickers/s1.png" } }),
+        { status: 200 }
+      );
+    }
+    if (s.includes("/file/bot")) {
+      return new Response(pngBuf, { status: 200 });
+    }
+    if (s.includes("/sendMessage")) {
+      const body = JSON.parse(init.body);
+      messages.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: messages.length } }), {
+        status: 200,
+      });
+    }
+    if (s.includes("/sendDocument")) {
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+  };
+
+  const bot = createTelegramBot({ BOT_TOKEN: "test_token" }, mockFetch, () => fakeNow);
+
+  const sendLink = (pack) =>
+    bot.handleUpdate({
+      message: {
+        chat: { id: 888 },
+        from: { id: 888, language_code: "en" },
+        text: `https://t.me/addstickers/${pack}`,
+      },
+    });
+
+  // 4 failing packs should not burn any of the 3 rate-limit slots
+  for (let i = 1; i <= 4; i += 1) {
+    await sendLink(`Missing${i}`);
+  }
+  assert.ok(!messages.some((m) => m.includes("Too many") || m.includes("wait")));
+
+  // Next 3 valid packs succeed; only the 4th valid pack hits the rate limit
+  await sendLink("Valid1");
+  await sendLink("Valid2");
+  await sendLink("Valid3");
+  assert.ok(!messages.some((m) => m.includes("wait")));
+
+  await sendLink("Valid4");
+  assert.ok(messages.some((m) => m.includes("limit") || m.includes("wait")));
+});

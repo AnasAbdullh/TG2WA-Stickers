@@ -1,5 +1,6 @@
 package com.tg2wa.stickers.domain.export
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
@@ -8,7 +9,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
+import android.os.Build
 import androidx.test.core.app.ApplicationProvider
+import com.tg2wa.stickers.ui.common.needsLegacyWritePermission
 import com.tg2wa.stickers.domain.converter.FfmpegExecutionResult
 import com.tg2wa.stickers.domain.converter.FfmpegRunner
 import com.tg2wa.stickers.domain.converter.TestMediaFixtures
@@ -61,6 +64,43 @@ class StickerMediaExporterTest {
         assertEquals(0, Color.alpha(decoded.getPixel(0, 0)))
         assertEquals(200, Color.alpha(decoded.getPixel(256, 256)))
         decoded.recycle()
+    }
+
+    @Test
+    fun `StickerOutlineProcessor adds non-transparent border pixels around center shape in 512x512 ARGB_8888 output`() {
+        val src = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.TRANSPARENT)
+        // Fill opaque 120x120 square in the middle (196..315) directly so Robolectric shadow buffer receives pixels
+        for (y in 196 until 316) {
+            for (x in 196 until 316) {
+                src.setPixel(x, y, Color.RED)
+            }
+        }
+
+        val outlined = StickerOutlineProcessor.applyStickerOutline(
+            source = src,
+            strokeWidthPx = 12f,
+            strokeColor = StickerOutlineColor.WHITE.argb
+        )
+        src.recycle()
+
+        assertEquals(512, outlined.width)
+        assertEquals(512, outlined.height)
+        assertEquals(Bitmap.Config.ARGB_8888, outlined.config)
+        // Outer corner remains transparent
+        assertEquals(0, Color.alpha(outlined.getPixel(0, 0)))
+        // Center remains opaque red
+        assertEquals(Color.RED, outlined.getPixel(256, 256))
+        // Immediately outside the scaled inner square, border pixels are white & non-transparent
+        var whiteOutlineCount = 0
+        for (x in 150..210) {
+            val px = outlined.getPixel(x, 256)
+            if (Color.alpha(px) > 200 && Color.red(px) > 240 && Color.green(px) > 240 && Color.blue(px) > 240) {
+                whiteOutlineCount++
+            }
+        }
+        assertTrue("Expected white outline pixels outside center shape, found $whiteOutlineCount", whiteOutlineCount >= 5)
+        outlined.recycle()
     }
 
     @Test
@@ -196,6 +236,67 @@ class StickerMediaExporterTest {
         val fallbackMp4 = capturedCommands[1]
         assertTrue(fallbackMp4.contains("h264_mediacodec"))
         assertTrue(fallbackMp4.any { it.contains("sticker 01 عربي.webm") })
+    }
+
+    @Test
+    fun `exportBatch preserves pack_1 naming without duplicate suffix and deduplicates collisions`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sourcePng = File(tempFolder.root, "src.png")
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.GREEN)
+        sourcePng.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+
+        val recordedNames = mutableListOf<String>()
+        val fakeWriter = object : MediaStoreWriter {
+            override fun saveFileToGallery(
+                context: Context,
+                sourceFile: File,
+                displayName: String,
+                format: MediaExportFormat
+            ): Uri {
+                recordedNames += displayName
+                return Uri.parse("content://media/external/test/$displayName.${format.extension}")
+            }
+        }
+        val exporter = StickerMediaExporter(
+            context = context,
+            tempRootDir = tempFolder.root,
+            mediaStoreWriter = fakeWriter
+        )
+
+        val res = exporter.exportBatch(
+            sources = listOf(
+                ExportableStickerSource("pack_1", sourcePng, isAnimated = false),
+                ExportableStickerSource("pack_2", sourcePng, isAnimated = false),
+                ExportableStickerSource("sticker", sourcePng, isAnimated = false),
+                ExportableStickerSource("sticker", sourcePng, isAnimated = false)
+            ),
+            format = MediaExportFormat.PNG
+        )
+        assertTrue(res.isSuccess)
+        assertEquals(listOf("pack_1", "pack_2", "sticker", "sticker_2"), recordedNames)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun `API 28 requires legacy write permission and throws SecurityException if missing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(needsLegacyWritePermission(context, Build.VERSION_CODES.P))
+        assertFalse(needsLegacyWritePermission(context, Build.VERSION_CODES.Q))
+        assertFalse(DefaultMediaStoreWriter.hasLegacyWritePermission(context, Build.VERSION_CODES.P))
+        assertTrue(DefaultMediaStoreWriter.hasLegacyWritePermission(context, Build.VERSION_CODES.Q))
+
+        val src = File(tempFolder.root, "legacy.png").apply {
+            writeBytes(TestMediaFixtures.buildPngBytes(64, 64, 32))
+        }
+        var thrown: Throwable? = null
+        try {
+            DefaultMediaStoreWriter.saveFileToGallery(context, src, "pack_1", MediaExportFormat.PNG)
+        } catch (t: Throwable) {
+            thrown = t
+        }
+        assertTrue("Expected SecurityException on API 28 without permission, got $thrown", thrown is SecurityException)
     }
 
     private fun buildStaticWebpWithAlpha(w: Int, h: Int): ByteArray {

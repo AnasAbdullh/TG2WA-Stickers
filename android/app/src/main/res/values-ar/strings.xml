@@ -73,11 +73,43 @@
     <string name="worker_converting">جارٍ التحويل %1$d/%2$d…</string>
     <string name="worker_validating">جارٍ التحقق من شروط واتساب…</string>
     <string name="worker_empty_pack">لا تحتوي هذه الحزمة على ملصقات.</string>
+    <string name="error_invalid_sticker_pack">حزمة الملصقات غير موجودة، محذوفة، أو غير مدعومة (حزم الإيموجي المخصصة غير مدعومة).</string>
     <string name="worker_conversion_complete">اكتمل التحويل</string>
     <string name="worker_conversion_failed">فشل تحويل حزمة الملصقات.</string>
     <string name="update_dialog_title">تحديث جديد متوفر</string>
     <string name="update_action_update">تحديث</string>
     <string name="update_action_ignore">تجاهل</string>
+    <string name="banner_update_available">يتوفر تحديث جديد v%1$s</string>
+    <string name="banner_action_view">عرض</string>
+    <string name="banner_action_open">فتح</string>
+    <string name="banner_dismiss_desc">إغلاق</string>
+
+    <!-- Privacy Onboarding & Developer Notices -->
+    <string name="privacy_onboarding_title">خصوصيتك وراحتك أولاً</string>
+    <string name="privacy_onboarding_subtitle">يعمل التطبيق محلياً على جهازك بالكامل، وتبقى الميزات الاختيارية تحت تحكمك الكامل.</string>
+    <string name="privacy_crash_reports_desc">يُرسل فقط تفاصيل العطل التقنية وطراز الجهاز عند حدوث خطأ — ولا يرسل أي ملصقات أو بيانات شخصية أبداً.</string>
+    <string name="developer_notices_title">تنبيهات وإعلانات المطور</string>
+    <string name="developer_notices_desc">يعرض شريطاً علوياً قابلاً للإغلاق لإشعارات صيانة الخادم أو النصائح المهمة.</string>
+    <string name="privacy_updates_note">إشعارات توفر تحديثات التطبيق تعمل تلقائياً لإبقائك على أحدث نسخة مستقرة.</string>
+    <string name="privacy_onboarding_continue">متابعة وبدء الاستخدام</string>
+
+    <!-- WhatsApp Vault Sorting -->
+    <string name="vault_sort_newest_short">الأحدث</string>
+    <string name="vault_sort_oldest_short">الأقدم</string>
+    <string name="vault_sort_signature_short">التوقيع</string>
+    <string name="vault_sort_newest">الأحدث أولاً</string>
+    <string name="vault_sort_oldest">الأقدم أولاً</string>
+    <string name="vault_sort_signature">حسب التوقيع</string>
+
+    <!-- Sticker Outline -->
+    <string name="outline_section_title">تحديد الحواف</string>
+    <string name="outline_preset_none">بدون</string>
+    <string name="outline_preset_thin">رفيع</string>
+    <string name="outline_preset_medium">متوسط</string>
+    <string name="outline_preset_thick">عريض</string>
+    <string name="outline_color_white">أبيض</string>
+    <string name="outline_color_black">أسود</string>
+    <string name="outline_color_cyan">سماوي</string>
     <string name="update_no_changelog">تحسينات في الأداء وإصلاح للأخطاء.</string>
     <string name="update_check_button">التحقق من التحديثات</string>
     <string name="update_checking">جارٍ التحقق…</string>
@@ -100,6 +132,7 @@
     <string name="action_create_from_local">إنشاء من ملفات الجهاز</string>
     <string name="local_pack_default_title">ملصقات مخصصة</string>
     <string name="local_no_supported_files">لم يتم العثور على صور أو مقاطع مدعومة.</string>
+    <string name="error_invalid_or_corrupted_media">ملف غير صالح أو تالف: محتوى الملف الحقيقي لا يطابق صورة أو فيديو.</string>
     <string name="local_importing_files">جارٍ تجهيز الملفات المحلية…</string>
     <string name="bot_token_label">رمز بوت تيليجرام مخصص (اختياري)</string>
     <string name="bot_token_hint">123456789:ABCdef…</string>

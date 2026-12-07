@@ -2,6 +2,7 @@ package com.tg2wa.stickers.reporting
 
 import android.os.Build
 import com.tg2wa.stickers.BuildConfig
+import com.tg2wa.stickers.data.remote.InvalidStickerPackException
 import com.tg2wa.stickers.data.remote.ProxyApiClient
 import com.tg2wa.stickers.data.remote.ProxyApiException
 import kotlinx.coroutines.CancellationException
@@ -328,10 +329,12 @@ class CrashReportManager(
                 ) {
                     return false
                 }
+                if (item is InvalidStickerPackException) return false
                 if (item is ProxyApiException) {
                     val code = item.errorCode
                     val isNonReportableProxyCode = code == "INVALID_PACK_NAME" ||
                         code == "STICKER_SET_NOT_FOUND" ||
+                        code == "STICKERSET_INVALID" ||
                         code == "RATE_LIMITED" ||
                         code == "TELEGRAM_AUTH_FAILED" ||
                         code == "UNAUTHORIZED" ||

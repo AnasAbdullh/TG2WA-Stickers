@@ -1,5 +1,6 @@
 package com.tg2wa.stickers.reporting
 
+import com.tg2wa.stickers.data.remote.InvalidStickerPackException
 import com.tg2wa.stickers.data.remote.ProxyApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -270,6 +271,16 @@ class CrashReportManagerTest {
         assertFalse(
             CrashReportManager.isReportableError(
                 ProxyApiException("STICKER_SET_NOT_FOUND", "Pack not found")
+            )
+        )
+        assertFalse(
+            CrashReportManager.isReportableError(
+                InvalidStickerPackException("STICKERSET_INVALID", "Sticker pack not found, deleted, or unsupported.")
+            )
+        )
+        assertFalse(
+            CrashReportManager.isReportableError(
+                ProxyApiException("STICKERSET_INVALID", "Sticker pack not found, deleted, or unsupported.")
             )
         )
         assertFalse(CrashReportManager.isReportableError(CancellationException("Cancelled")))

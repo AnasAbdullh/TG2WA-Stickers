@@ -124,9 +124,17 @@ class BackupManager(
                 val canonicalRoot = stagingDir.canonicalFile
                 val canonicalPrefix = canonicalRoot.path + File.separator
 
+                var totalUncompressedBytes = 0L
+                var entryCount = 0
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+
                 ZipInputStream(inputStream.buffered()).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
+                        entryCount++
+                        if (entryCount > MAX_RESTORE_ENTRIES) {
+                            throw SecurityException("Backup archive exceeds maximum entry limit ($MAX_RESTORE_ENTRIES)")
+                        }
                         if (!entry.isDirectory) {
                             val entryName = entry.name.replace('\\', '/').trimStart('/')
                             if (entryName.isNotEmpty() && !entryName.contains("..")) {
@@ -135,8 +143,22 @@ class BackupManager(
                                     throw SecurityException("Blocked unsafe zip entry: ${entry.name}")
                                 }
                                 target.parentFile?.mkdirs()
+                                val isManifestEntry = entryName == MANIFEST_FILE_NAME
+                                var entryBytes = 0L
                                 target.outputStream().use { out ->
-                                    zis.copyTo(out)
+                                    while (true) {
+                                        val read = zis.read(buffer)
+                                        if (read < 0) break
+                                        entryBytes += read
+                                        totalUncompressedBytes += read
+                                        if (isManifestEntry && entryBytes > MAX_MANIFEST_BYTES) {
+                                            throw SecurityException("Backup manifest exceeds size limit")
+                                        }
+                                        if (totalUncompressedBytes > MAX_RESTORE_TOTAL_BYTES) {
+                                            throw SecurityException("Backup archive exceeds maximum uncompressed size ($MAX_RESTORE_TOTAL_BYTES bytes)")
+                                        }
+                                        out.write(buffer, 0, read)
+                                    }
                                 }
                             }
                         }
@@ -153,6 +175,9 @@ class BackupManager(
                 val manifest = json.decodeFromString<BackupManifest>(
                     manifestFile.readText(Charsets.UTF_8)
                 )
+                if (manifest.schemaVersion !in MIN_SCHEMA_VERSION..MAX_SCHEMA_VERSION) {
+                    error("Unsupported backup schemaVersion: ${manifest.schemaVersion}")
+                }
 
                 var restoredCount = 0
                 for (record in manifest.packs) {
@@ -235,5 +260,10 @@ class BackupManager(
 
     companion object {
         const val MANIFEST_FILE_NAME = "packs_manifest.json"
+        const val MIN_SCHEMA_VERSION = 1
+        const val MAX_SCHEMA_VERSION = 1
+        const val MAX_RESTORE_ENTRIES = 2_000
+        const val MAX_RESTORE_TOTAL_BYTES = 256L * 1024L * 1024L
+        const val MAX_MANIFEST_BYTES = 5L * 1024L * 1024L
     }
 }

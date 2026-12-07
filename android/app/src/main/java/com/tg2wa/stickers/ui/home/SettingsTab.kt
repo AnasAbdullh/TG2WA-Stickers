@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
@@ -85,6 +86,7 @@ fun SettingsTab(
     themeMode: ThemeMode,
     defaultPublisherName: String,
     autoCrashReportingEnabled: Boolean,
+    developerNoticesEnabled: Boolean,
     hasPacksToExport: Boolean,
     isBackupBusy: Boolean,
     onCheckForUpdates: () -> Unit,
@@ -94,6 +96,7 @@ fun SettingsTab(
     onExportBackupClick: () -> Unit,
     onRestoreBackupClick: () -> Unit,
     onAutoCrashReportingChange: (Boolean) -> Unit,
+    onDeveloperNoticesChange: (Boolean) -> Unit,
     onReportIssueClick: () -> Unit,
     onOpenAdvancedSettings: () -> Unit,
     bottomPadding: Dp
@@ -371,12 +374,39 @@ fun SettingsTab(
                                         checked = autoCrashReportingEnabled,
                                         onCheckedChange = onAutoCrashReportingChange,
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = oceanic.onAccent,
-                                            checkedTrackColor = oceanic.cyan,
-                                            checkedBorderColor = oceanic.cyan,
-                                            uncheckedThumbColor = if (oceanic.isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-                                            uncheckedTrackColor = if (oceanic.isDark) Color(0xFF1E2F42) else Color(0xFFE2E8F0),
-                                            uncheckedBorderColor = if (oceanic.isDark) Color(0xFF475569) else Color(0xFF94A3B8)
+                                            checkedThumbColor = if (oceanic.isDark) Color(0xFF07131C) else oceanic.onAccent,
+                                            checkedTrackColor = oceanic.mint,
+                                            checkedBorderColor = oceanic.mint,
+                                            uncheckedThumbColor = if (oceanic.isDark) Color(0xFFE2EEF8) else Color(0xFF64748B),
+                                            uncheckedTrackColor = if (oceanic.isDark) Color(0xFF1E3244) else Color(0xFFE2E8F0),
+                                            uncheckedBorderColor = if (oceanic.isDark) Color(0xFF5682A3) else Color(0xFF94A3B8)
+                                        )
+                                    )
+                                }
+                            )
+                            HorizontalDivider(color = oceanic.border, thickness = 1.dp)
+                            SettingsRow(
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Notifications,
+                                        contentDescription = null,
+                                        tint = oceanic.cyan,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                title = stringResource(R.string.developer_notices_title),
+                                onClick = { onDeveloperNoticesChange(!developerNoticesEnabled) },
+                                trailing = {
+                                    Switch(
+                                        checked = developerNoticesEnabled,
+                                        onCheckedChange = onDeveloperNoticesChange,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = if (oceanic.isDark) Color(0xFF07131C) else oceanic.onAccent,
+                                            checkedTrackColor = oceanic.mint,
+                                            checkedBorderColor = oceanic.mint,
+                                            uncheckedThumbColor = if (oceanic.isDark) Color(0xFFE2EEF8) else Color(0xFF64748B),
+                                            uncheckedTrackColor = if (oceanic.isDark) Color(0xFF1E3244) else Color(0xFFE2E8F0),
+                                            uncheckedBorderColor = if (oceanic.isDark) Color(0xFF5682A3) else Color(0xFF94A3B8)
                                         )
                                     )
                                 }

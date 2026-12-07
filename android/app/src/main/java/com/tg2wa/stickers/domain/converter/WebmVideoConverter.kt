@@ -1,7 +1,10 @@
 package com.tg2wa.stickers.domain.converter
 
 import com.tg2wa.stickers.util.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -46,6 +49,7 @@ class WebmVideoConverter(
                 var sawOversizeMultiFrame = false
 
                 for (pass in ADAPTIVE_LADDER) {
+                    currentCoroutineContext().ensureActive()
                     if (outputFile.exists()) outputFile.delete()
 
                     val execResult = FfmpegWebpCodec.executeWithAnimFallback(ffmpegRunner) { codec ->
@@ -58,6 +62,7 @@ class WebmVideoConverter(
                         )
                     }
                     if (!execResult.isSuccess) {
+                        currentCoroutineContext().ensureActive()
                         sawMissingAnimationOrDecodeError = true
                         val tail = tailLines(execResult.outputLog)
                         AppLog.w(
@@ -66,7 +71,8 @@ class WebmVideoConverter(
                                 "FFmpeg failed for ${inputFile.name}: rc=${execResult.returnCode} output=$tail"
                         )
                         lastFailureLog = "rc=${execResult.returnCode}: $tail"
-                        continue
+                        // Decode/execution failure won't succeed at lower FPS or quality; jump straight to rescue fallback.
+                        break
                     }
 
                     val info = WebpInspector.inspectWebp(outputFile)
@@ -101,6 +107,7 @@ class WebmVideoConverter(
                 // Run dedicated single-frame rescue once if standard passes failed due to decode
                 // error or missing VP8X/ANIM chunks (and not purely oversized multi-frame output).
                 if (sawMissingAnimationOrDecodeError && !sawOversizeMultiFrame) {
+                    currentCoroutineContext().ensureActive()
                     outputFile.delete()
                     val rescueResult = rescueSingleFrameWebm(inputFile, outputFile)
                     if (rescueResult.isSuccess) {
@@ -128,7 +135,7 @@ class WebmVideoConverter(
                 } else {
                     error("FFmpeg failed to convert .webm sticker to valid animated WebP: $lastFailureLog")
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     private fun rescueSingleFrameWebm(inputFile: File, outputFile: File): Result<File> = runCatching {

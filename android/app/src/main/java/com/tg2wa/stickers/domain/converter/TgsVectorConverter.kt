@@ -7,7 +7,10 @@ import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.LottieDrawable
 import com.tg2wa.stickers.util.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -52,11 +55,13 @@ class TgsVectorConverter(
                     )
 
                     for (pass in ADAPTIVE_LADDER) {
+                        currentCoroutineContext().ensureActive()
                         if (outputFile.exists()) outputFile.delete()
                         val exec = FfmpegWebpCodec.executeWithAnimFallback(ffmpegRunner) { codec ->
                             buildFfmpegArgs(framesDir, outputFile, pass, codec = codec)
                         }
                         if (!exec.isSuccess) {
+                            currentCoroutineContext().ensureActive()
                             lastFailureLog = exec.outputLog.takeLast(400)
                             continue
                         }
@@ -81,7 +86,7 @@ class TgsVectorConverter(
                 } else {
                     error("FFmpeg failed to encode .tgs frames to valid animated WebP: $lastFailureLog")
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     internal fun decompressTgs(tgsFile: File): String =
@@ -110,6 +115,7 @@ class TgsVectorConverter(
 
         val drawable = LottieDrawable().apply {
             this.composition = composition
+            enableMergePathsForKitKatAndAbove(true)
             setBounds(0, 0, compWidth, compHeight)
         }
 

@@ -1,5 +1,10 @@
 package com.tg2wa.stickers.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +31,11 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,9 +77,12 @@ import com.tg2wa.stickers.domain.model.ConversionProgress
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.domain.splitter.PackGroupUiModel
 import com.tg2wa.stickers.ui.theme.oceanicColors
+import com.tg2wa.stickers.update.LatestReleaseInfo
+import com.tg2wa.stickers.update.RemoteNotice
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +91,12 @@ fun ImportTab(
     conversionProgress: ConversionProgress,
     recentPackGroups: List<PackGroupUiModel>,
     savedTelegramPacks: List<SavedTelegramPackRecord>,
+    bannerUpdate: LatestReleaseInfo? = null,
+    activeNotice: RemoteNotice? = null,
+    onViewUpdateClick: (LatestReleaseInfo) -> Unit = {},
+    onDismissUpdateBanner: (LatestReleaseInfo) -> Unit = {},
+    onOpenNoticeAction: (String) -> Unit = {},
+    onDismissNotice: (RemoteNotice) -> Unit = {},
     onInputChange: (String) -> Unit,
     onPasteClick: () -> Unit,
     onImportClick: () -> Unit,
@@ -151,6 +168,38 @@ fun ImportTab(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item(key = "top_banners") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnimatedVisibility(
+                        visible = bannerUpdate != null,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        bannerUpdate?.let { release ->
+                            UpdateBannerCard(
+                                release = release,
+                                onViewClick = { onViewUpdateClick(release) },
+                                onDismissClick = { onDismissUpdateBanner(release) }
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = activeNotice != null,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        activeNotice?.let { notice ->
+                            RemoteNoticeBannerCard(
+                                notice = notice,
+                                onActionClick = { onOpenNoticeAction(notice.actionUrl) },
+                                onDismissClick = { onDismissNotice(notice) }
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "telegram_link_card") {
                 TelegramLinkCard(
                     inputText = inputText,
@@ -277,6 +326,164 @@ fun ImportTab(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateBannerCard(
+    release: LatestReleaseInfo,
+    onViewClick: () -> Unit,
+    onDismissClick: () -> Unit
+) {
+    val oceanic = MaterialTheme.oceanicColors
+    val versionLabel = release.resolvedVersion.ifBlank { release.resolvedTagName }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = oceanic.cyan.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, oceanic.cyan.copy(alpha = 0.45f)),
+        onClick = onViewClick,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.NewReleases,
+                contentDescription = null,
+                tint = oceanic.cyan,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = stringResource(R.string.banner_update_available, versionLabel),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = oceanic.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onViewClick,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.banner_action_view),
+                    color = oceanic.cyan,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            IconButton(
+                onClick = onDismissClick,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.banner_dismiss_desc),
+                    tint = oceanic.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteNoticeBannerCard(
+    notice: RemoteNotice,
+    onActionClick: () -> Unit,
+    onDismissClick: () -> Unit
+) {
+    val oceanic = MaterialTheme.oceanicColors
+    val lang = Locale.getDefault().language
+    val title = notice.localizedTitle(lang)
+    val body = notice.localizedBody(lang)
+    val hasAction = notice.actionUrl.startsWith("https://", ignoreCase = true) ||
+        notice.actionUrl.startsWith("http://", ignoreCase = true)
+
+    val (accentColor, iconVector) = when (notice.type.lowercase(Locale.ROOT)) {
+        "warning" -> Color(0xFFF59E0B) to Icons.Default.WarningAmber
+        "success", "mint" -> oceanic.mint to Icons.Default.Info
+        else -> oceanic.cyan to Icons.Default.Info
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = accentColor.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+        onClick = { if (hasAction) onActionClick() },
+        enabled = hasAction,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = iconVector,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = oceanic.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (body.isNotBlank()) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = oceanic.textMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (hasAction) {
+                TextButton(
+                    onClick = onActionClick,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.banner_action_open),
+                        color = accentColor,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismissClick,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = stringResource(R.string.banner_dismiss_desc),
+                    tint = oceanic.textMuted,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
     }

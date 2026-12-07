@@ -1,5 +1,6 @@
 import http from "node:http";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { createTelegramBot, registerTelegramWebhook } from "./bot.mjs";
 
@@ -12,9 +13,24 @@ const GITHUB_RELEASES_ATOM_URL =
 const GITHUB_RELEASES_BASE_URL =
   "https://github.com/AnasAbdullh/TG2WA-Stickers/releases";
 const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
+const PACK_CACHE_TTL_MS = 60 * 1000;
+const MAX_PACK_CACHE_ENTRIES = 200;
+const PACK_RATE_WINDOW_MS = 60 * 1000;
+const PACK_RATE_MAX_REQUESTS = 30;
+const FILE_RATE_WINDOW_MS = 60 * 1000;
+const FILE_RATE_MAX_REQUESTS = 180;
 const REPORT_RATE_WINDOW_MS = 60 * 60 * 1000;
 const REPORT_RATE_MAX_REQUESTS = 5;
 const MAX_REPORT_BODY_BYTES = 32 * 1024;
+const UPSTREAM_TIMEOUT_MS = 15 * 1000;
+const FILE_DOWNLOAD_TIMEOUT_MS = 25 * 1000;
+
+function fetchWithTimeout(fetchImpl, url, init = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
+  if (!init.signal && typeof AbortSignal?.timeout === "function") {
+    return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  }
+  return fetchImpl(url, init);
+}
 
 function decodeXmlEntities(str) {
   return String(str || "")
@@ -97,7 +113,7 @@ async function fetchLatestFromApi(env, fetchImpl) {
 
   let ghResp;
   try {
-    ghResp = await fetchImpl(GITHUB_LATEST_RELEASE_URL, { method: "GET", headers });
+    ghResp = await fetchWithTimeout(fetchImpl, GITHUB_LATEST_RELEASE_URL, { method: "GET", headers });
   } catch (err) {
     return { ok: false, status: 502, detail: `api fetch error: ${err?.message || "network"}` };
   }
@@ -142,7 +158,7 @@ async function fetchLatestFromApi(env, fetchImpl) {
 async function fetchLatestFromAtom(fetchImpl) {
   let atomResp;
   try {
-    atomResp = await fetchImpl(GITHUB_RELEASES_ATOM_URL, {
+    atomResp = await fetchWithTimeout(fetchImpl, GITHUB_RELEASES_ATOM_URL, {
       method: "GET",
       headers: {
         "User-Agent": "TG2WA-Proxy",
@@ -250,43 +266,98 @@ function inferContentType(filePath, upstreamContentType) {
   return "application/octet-stream";
 }
 
-async function handleGetPack(url, env, fetchImpl, res) {
+function sanitizeLogText(text) {
+  return String(text ?? "")
+    .replace(/bot\d{5,}:[A-Za-z0-9_-]{10,}/gi, "bot<REDACTED>")
+    .replace(/\b\d{6,12}:[A-Za-z0-9_-]{20,}\b/g, "<REDACTED_TOKEN>");
+}
+
+function isStickerSetInvalidError(tgResp, payload) {
+  const desc = String(payload?.description ?? "").toLowerCase();
+  if (
+    desc.includes("stickerset_invalid") ||
+    desc.includes("sticker set name invalid") ||
+    desc.includes("sticker set not found") ||
+    desc.includes("bad request: stickerset")
+  ) {
+    return true;
+  }
+  return (
+    tgResp.status === 400 ||
+    tgResp.status === 404 ||
+    payload?.error_code === 400 ||
+    payload?.error_code === 404
+  );
+}
+
+async function handleGetPack(url, env, fetchImpl, packCache, nowFn, res) {
   const name = url.searchParams.get("name")?.trim() ?? "";
   if (!PACK_NAME_REGEX.test(name)) {
     return sendJson(res, 400, {
-      error: "INVALID_PACK_NAME",
-      message: "Pack name must match ^[a-zA-Z0-9_]{1,64}$",
+      ok: false,
+      code: "INVALID_PACK_NAME",
+      error: "Pack name must match ^[a-zA-Z0-9_]{1,64}$",
+    });
+  }
+
+  const now = nowFn();
+  const cacheKey = name.toLowerCase();
+  const cached = packCache.get(cacheKey);
+  if (cached && now - cached.cachedAt < PACK_CACHE_TTL_MS) {
+    return sendJson(res, 200, cached.data, {
+      "Cache-Control": "public, max-age=300",
+      "X-TG2WA-Cache": "HIT",
     });
   }
 
   const tgUrl = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getStickerSet?name=${encodeURIComponent(name)}`;
-  const tgResp = await fetchImpl(tgUrl, { method: "GET" });
+  const tgResp = await fetchWithTimeout(fetchImpl, tgUrl, { method: "GET" });
 
   let payload;
   try {
     payload = await tgResp.json();
   } catch {
-    return sendJson(res, 502, { error: "UPSTREAM_INVALID_RESPONSE" });
+    return sendJson(res, 502, {
+      ok: false,
+      code: "UPSTREAM_INVALID_RESPONSE",
+      error: "UPSTREAM_INVALID_RESPONSE",
+    });
   }
 
   if (!tgResp.ok || !payload?.ok || !payload?.result) {
     if (tgResp.status === 401 || payload?.error_code === 401) {
-      return sendJson(res, 502, { error: "TELEGRAM_AUTH_FAILED" });
+      return sendJson(res, 502, {
+        ok: false,
+        code: "TELEGRAM_AUTH_FAILED",
+        error: "TELEGRAM_AUTH_FAILED",
+      });
     }
     if (tgResp.status === 429 || payload?.error_code === 429) {
       const retryAfter = String(payload?.parameters?.retry_after ?? 30);
       return sendJson(
         res,
         429,
-        { error: "RATE_LIMITED", retry_after: Number(retryAfter) },
+        {
+          ok: false,
+          code: "RATE_LIMITED",
+          error: "RATE_LIMITED",
+          retry_after: Number(retryAfter),
+        },
         { "Retry-After": retryAfter }
       );
     }
-    if (tgResp.status === 400 || tgResp.status === 404 || payload?.error_code === 400) {
-      const status = tgResp.status === 400 ? 400 : 404;
-      return sendJson(res, status, { error: "STICKER_SET_NOT_FOUND" });
+    if (isStickerSetInvalidError(tgResp, payload)) {
+      return sendJson(res, 404, {
+        ok: false,
+        code: "STICKERSET_INVALID",
+        error: "Sticker pack not found, deleted, or unsupported.",
+      });
     }
-    return sendJson(res, 502, { error: "TELEGRAM_API_ERROR" });
+    return sendJson(res, 502, {
+      ok: false,
+      code: "TELEGRAM_API_ERROR",
+      error: "TELEGRAM_API_ERROR",
+    });
   }
 
   const set = payload.result;
@@ -305,6 +376,19 @@ async function handleGetPack(url, env, fetchImpl, res) {
     })),
   };
 
+  if (packCache.size >= MAX_PACK_CACHE_ENTRIES) {
+    for (const [key, entry] of packCache.entries()) {
+      if (now - entry.cachedAt >= PACK_CACHE_TTL_MS) {
+        packCache.delete(key);
+      }
+    }
+    if (packCache.size >= MAX_PACK_CACHE_ENTRIES) {
+      const oldestKey = packCache.keys().next().value;
+      if (oldestKey !== undefined) packCache.delete(oldestKey);
+    }
+  }
+  packCache.set(cacheKey, { data: normalized, cachedAt: now });
+
   return sendJson(res, 200, normalized, {
     "Cache-Control": "public, max-age=300",
   });
@@ -317,7 +401,7 @@ async function handleGetFile(url, env, fetchImpl, res) {
   }
 
   const getFileUrl = `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`;
-  const metaResp = await fetchImpl(getFileUrl, { method: "GET" });
+  const metaResp = await fetchWithTimeout(fetchImpl, getFileUrl, { method: "GET" });
 
   let meta;
   try {
@@ -352,7 +436,12 @@ async function handleGetFile(url, env, fetchImpl, res) {
 
   const cleanPath = filePath.replace(/^\/+/, "");
   const downloadUrl = `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${cleanPath}`;
-  const fileResp = await fetchImpl(downloadUrl, { method: "GET" });
+  const fileResp = await fetchWithTimeout(
+    fetchImpl,
+    downloadUrl,
+    { method: "GET" },
+    FILE_DOWNLOAD_TIMEOUT_MS
+  );
 
   if (!fileResp.ok || !fileResp.body) {
     return sendJson(res, fileResp.status === 404 ? 404 : 502, {
@@ -373,10 +462,12 @@ async function handleGetFile(url, env, fetchImpl, res) {
 
   res.writeHead(200, headers);
   const nodeStream = Readable.fromWeb(fileResp.body);
-  nodeStream.on("error", () => {
+  try {
+    await pipeline(nodeStream, res);
+  } catch {
+    if (!nodeStream.destroyed) nodeStream.destroy();
     if (!res.destroyed) res.destroy();
-  });
-  nodeStream.pipe(res);
+  }
 }
 
 function escapeHtml(str) {
@@ -436,30 +527,54 @@ function readJsonBody(req, maxBytes) {
   });
 }
 
-function getClientIp(req) {
-  const xff = req.headers["x-forwarded-for"];
-  const forwardedIp = typeof xff === "string" ? xff.split(",")[0].trim() : "";
-  return forwardedIp || req.socket?.remoteAddress || "unknown";
+export function getClientIp(req) {
+  const rawXff = req.headers["x-forwarded-for"];
+  const xffStr = Array.isArray(rawXff) ? rawXff[rawXff.length - 1] : rawXff;
+  if (typeof xffStr === "string" && xffStr.trim()) {
+    // Use rightmost non-empty proxy-appended IP so client-supplied left entries cannot spoof rate limits
+    const hops = xffStr
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (hops.length > 0) {
+      return hops[hops.length - 1];
+    }
+  }
+  return req.socket?.remoteAddress || "unknown";
 }
 
-function checkReportRateLimit(rateMap, ip, now) {
+function checkWindowRateLimit(rateMap, ip, now, windowMs, maxRequests) {
   if (rateMap.size > 500) {
     for (const [key, entry] of rateMap.entries()) {
-      if (now - entry.windowStart > REPORT_RATE_WINDOW_MS) {
+      if (now - entry.windowStart > windowMs) {
         rateMap.delete(key);
       }
     }
+    if (rateMap.size > 5000) {
+      const oldest = rateMap.keys().next().value;
+      if (oldest !== undefined) rateMap.delete(oldest);
+    }
   }
   const existing = rateMap.get(ip);
-  if (!existing || now - existing.windowStart > REPORT_RATE_WINDOW_MS) {
+  if (!existing || now - existing.windowStart > windowMs) {
     rateMap.set(ip, { count: 1, windowStart: now });
     return true;
   }
-  if (existing.count >= REPORT_RATE_MAX_REQUESTS) {
+  if (existing.count >= maxRequests) {
     return false;
   }
   existing.count += 1;
   return true;
+}
+
+function checkReportRateLimit(rateMap, ip, now) {
+  return checkWindowRateLimit(
+    rateMap,
+    ip,
+    now,
+    REPORT_RATE_WINDOW_MS,
+    REPORT_RATE_MAX_REQUESTS
+  );
 }
 
 async function handleReportError(req, env, fetchImpl, rateMap, nowFn, res) {
@@ -527,7 +642,8 @@ async function handleReportError(req, env, fetchImpl, rateMap, nowFn, res) {
     text += `${prefix}${escapedDetails}${suffix}`;
   }
 
-  const tgRes = await fetchImpl(
+  const tgRes = await fetchWithTimeout(
+    fetchImpl,
     `https://api.telegram.org/bot${botToken}/sendMessage`,
     {
       method: "POST",
@@ -554,7 +670,11 @@ export function createRequestHandler(
   nowFn = () => Date.now()
 ) {
   const releaseCache = { data: null, cachedAt: 0 };
+  const packCache = new Map();
+  const packRateLimits = new Map();
+  const fileRateLimits = new Map();
   const reportRateLimits = new Map();
+  let warnedUnsetWebhookSecret = false;
   const telegramBot = createTelegramBot(env, fetchImpl, nowFn);
 
   return async (req, res) => {
@@ -574,6 +694,12 @@ export function createRequestHandler(
         }
         const configuredSecret =
           typeof env.WEBHOOK_SECRET === "string" ? env.WEBHOOK_SECRET.trim() : "";
+        if (!configuredSecret && !warnedUnsetWebhookSecret) {
+          warnedUnsetWebhookSecret = true;
+          console.warn(
+            "[TG2WA Proxy] WARNING: WEBHOOK_SECRET is unset; /api/telegram-webhook requests are unauthenticated."
+          );
+        }
         if (
           configuredSecret &&
           req.headers["x-telegram-bot-api-secret-token"] !== configuredSecret
@@ -644,16 +770,40 @@ export function createRequestHandler(
       }
 
       if (url.pathname === "/api/pack") {
-        return await handleGetPack(url, env, fetchImpl, res);
+        const ip = getClientIp(req);
+        if (!checkWindowRateLimit(packRateLimits, ip, nowFn(), PACK_RATE_WINDOW_MS, PACK_RATE_MAX_REQUESTS)) {
+          return sendJson(res, 429, {
+            ok: false,
+            code: "RATE_LIMITED",
+            error: "RATE_LIMITED",
+          });
+        }
+        return await handleGetPack(url, env, fetchImpl, packCache, nowFn, res);
       }
       if (url.pathname === "/api/file") {
+        const ip = getClientIp(req);
+        if (!checkWindowRateLimit(fileRateLimits, ip, nowFn(), FILE_RATE_WINDOW_MS, FILE_RATE_MAX_REQUESTS)) {
+          return sendJson(res, 429, {
+            ok: false,
+            code: "RATE_LIMITED",
+            error: "RATE_LIMITED",
+          });
+        }
         return await handleGetFile(url, env, fetchImpl, res);
       }
       return sendJson(res, 404, { error: "NOT_FOUND" });
-    } catch {
+    } catch (err) {
       // Never leak upstream URLs containing TELEGRAM_BOT_TOKEN
+      console.error(
+        `[TG2WA Proxy] ${req.method} ${url.pathname} failed:`,
+        sanitizeLogText(err?.message || err)
+      );
       if (!res.headersSent) {
-        sendJson(res, 500, { error: "INTERNAL_ERROR" });
+        sendJson(res, 500, {
+          ok: false,
+          code: "INTERNAL_ERROR",
+          error: "INTERNAL_ERROR",
+        });
       } else if (!res.destroyed) {
         res.destroy();
       }
@@ -662,11 +812,30 @@ export function createRequestHandler(
 }
 
 export function startServer(port = Number(process.env.PORT) || 3000, env = process.env) {
+  const configuredSecret =
+    typeof env.WEBHOOK_SECRET === "string" ? env.WEBHOOK_SECRET.trim() : "";
+  if (!configuredSecret) {
+    console.warn(
+      "[TG2WA Proxy] Startup warning: WEBHOOK_SECRET is unset; /api/telegram-webhook will accept requests without secret verification."
+    );
+  }
   const server = http.createServer(createRequestHandler(env));
   server.listen(port, "0.0.0.0", () => {
     console.log(`TG2WA Render proxy listening on 0.0.0.0:${port}`);
     registerTelegramWebhook(env).catch(() => {});
   });
+
+  const shutdown = (signal) => {
+    console.log(`[TG2WA Proxy] Received ${signal}, closing HTTP server gracefully…`);
+    const forceTimer = setTimeout(() => process.exit(0), 5000);
+    if (typeof forceTimer.unref === "function") forceTimer.unref();
+    server.close(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
   return server;
 }
 

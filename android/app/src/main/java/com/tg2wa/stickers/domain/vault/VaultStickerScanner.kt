@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 data class VaultInspectedWebp(
@@ -25,6 +26,12 @@ data class VaultInspectedWebp(
     val packName: String?,
     val packId: String?
 )
+
+enum class VaultSortOrder {
+    NEWEST,
+    OLDEST,
+    SIGNATURE
+}
 
 data class VaultStickerItem(
     val id: String,
@@ -35,15 +42,36 @@ data class VaultStickerItem(
     val publisher: String?,
     val packName: String?,
     val packId: String?,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val lastModified: Long = 0L
 )
 
 data class SafDeleteOutcome(
     val deletedCount: Int,
-    val failedCount: Int
+    val failedCount: Int,
+    val deletedUris: Set<Uri> = emptySet()
 )
 
 object VaultStickerScanner {
+
+    fun sortItems(items: List<VaultStickerItem>, sortOrder: VaultSortOrder): List<VaultStickerItem> {
+        return when (sortOrder) {
+            VaultSortOrder.NEWEST -> items.sortedByDescending { it.lastModified }
+            VaultSortOrder.OLDEST -> items.sortedBy { it.lastModified }
+            VaultSortOrder.SIGNATURE -> items.sortedWith(
+                compareBy<VaultStickerItem> { item ->
+                    val sig = sanitizeSignatureLabel(item.publisher)
+                        ?: sanitizeSignatureLabel(item.packName)
+                    sig == null
+                }.thenBy { item ->
+                    (sanitizeSignatureLabel(item.publisher)
+                        ?: sanitizeSignatureLabel(item.packName))
+                        ?.lowercase(Locale.ROOT)
+                        .orEmpty()
+                }.thenByDescending { it.lastModified }
+            )
+        }
+    }
 
     fun sanitizeSignatureLabel(raw: String?): String? {
         return raw
@@ -110,7 +138,8 @@ object VaultStickerScanner {
                             publisher = inspected.publisher,
                             packName = inspected.packName,
                             packId = inspected.packId,
-                            sizeBytes = file.length()
+                            sizeBytes = file.length(),
+                            lastModified = file.lastModified()
                         )
                     }
                 }
@@ -134,7 +163,8 @@ object VaultStickerScanner {
                 .filter { it.isFile && !it.name.equals(".nomedia", ignoreCase = true) }
                 .sortedBy { (it.name ?: "").lowercase() }
 
-            scanDocumentFiles(context, entries, cacheDir, maxConcurrency)
+            val lastModifiedByDocId = queryTreeLastModifiedMap(context, treeUri)
+            scanDocumentFiles(context, entries, cacheDir, maxConcurrency, lastModifiedByDocId)
         }
     }
 
@@ -155,7 +185,8 @@ object VaultStickerScanner {
                         coroutineContext.ensureActive()
                         val name = resolveDisplayName(context, uri) ?: "sticker_$index.webp"
                         if (name.equals(".nomedia", ignoreCase = true)) return@withPermit null
-                        copyAndInspectUri(context, uri, name, cacheDir)
+                        val lastMod = resolveLastModified(context, uri)
+                        copyAndInspectUri(context, uri, name, cacheDir, lastMod)
                     }
                 }
             }.awaitAll().filterNotNull()
@@ -166,7 +197,8 @@ object VaultStickerScanner {
         context: Context,
         docs: List<DocumentFile>,
         cacheDir: File,
-        maxConcurrency: Int
+        maxConcurrency: Int,
+        lastModifiedByDocId: Map<String, Long> = emptyMap()
     ): List<VaultStickerItem> {
         cacheDir.mkdirs()
         val gate = Semaphore(maxConcurrency.coerceIn(1, 6))
@@ -179,10 +211,14 @@ object VaultStickerScanner {
                     // Still allow files without extension, skip obvious non-webp like .txt/.jpg/.nomedia
                     if (ext in NON_WEBP_EXTENSIONS) return@mapNotNull null
                 }
+                val docId = runCatching { DocumentsContract.getDocumentId(doc.uri) }.getOrNull()
+                val lastMod = (docId?.let { lastModifiedByDocId[it] } ?: 0L)
+                    .takeIf { it > 0L }
+                    ?: doc.lastModified()
                 async {
                     gate.withPermit {
                         coroutineContext.ensureActive()
-                        copyAndInspectUri(context, doc.uri, name, cacheDir)
+                        copyAndInspectUri(context, doc.uri, name, cacheDir, lastMod)
                     }
                 }
             }.awaitAll().filterNotNull()
@@ -193,7 +229,8 @@ object VaultStickerScanner {
         context: Context,
         uri: Uri,
         displayName: String,
-        cacheDir: File
+        cacheDir: File,
+        lastModified: Long = 0L
     ): VaultStickerItem? {
         val header = ByteArray(12)
         val headerRead = runCatching {
@@ -232,8 +269,57 @@ object VaultStickerScanner {
             publisher = inspected.publisher,
             packName = inspected.packName,
             packId = inspected.packId,
-            sizeBytes = cachedFile.length()
+            sizeBytes = cachedFile.length(),
+            lastModified = lastModified.takeIf { it > 0L } ?: cachedFile.lastModified()
         )
+    }
+
+    private fun queryTreeLastModifiedMap(context: Context, treeUri: Uri): Map<String, Long> {
+        return runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            val result = HashMap<String, Long>()
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                if (idIdx >= 0 && modIdx >= 0) {
+                    while (cursor.moveToNext()) {
+                        val childId = cursor.getString(idIdx) ?: continue
+                        val mod = cursor.getLong(modIdx)
+                        if (mod > 0L) result[childId] = mod
+                    }
+                }
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun resolveLastModified(context: Context, uri: Uri): Long {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (idx >= 0) cursor.getLong(idx) else 0L
+                } else {
+                    0L
+                }
+            } ?: 0L
+        }.getOrDefault(0L)
     }
 
     fun deleteSafDocumentsSafely(
@@ -241,13 +327,21 @@ object VaultStickerScanner {
         uris: List<Uri>,
         deleteDocumentFn: (Context, Uri) -> Boolean = ::defaultDeleteDocument
     ): SafDeleteOutcome {
-        var deleted = 0
+        val deletedUris = LinkedHashSet<Uri>()
         var failed = 0
         for (uri in uris) {
             val ok = runCatching { deleteDocumentFn(context, uri) }.getOrDefault(false)
-            if (ok) deleted++ else failed++
+            if (ok) {
+                deletedUris += uri
+            } else {
+                failed++
+            }
         }
-        return SafDeleteOutcome(deletedCount = deleted, failedCount = failed)
+        return SafDeleteOutcome(
+            deletedCount = deletedUris.size,
+            failedCount = failed,
+            deletedUris = deletedUris
+        )
     }
 
     private fun defaultDeleteDocument(context: Context, uri: Uri): Boolean {

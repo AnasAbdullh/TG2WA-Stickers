@@ -4,8 +4,10 @@ import com.tg2wa.stickers.BuildConfig
 import com.tg2wa.stickers.data.remote.dto.TelegramStickerDto
 import kotlinx.coroutines.test.runTest
 import okhttp3.Dns
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,6 +18,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class ProxyApiClientTest {
 
@@ -46,12 +50,22 @@ class ProxyApiClientTest {
     }
 
     @Test
-    fun `defaultOkHttpClient configures high-concurrency Dispatcher, 65s readTimeout, and DoH`() {
-        val client = ProxyApiClient.defaultOkHttpClient()
-        assertEquals(32, client.dispatcher.maxRequests)
-        assertEquals(16, client.dispatcher.maxRequestsPerHost)
-        assertEquals(65_000, client.readTimeoutMillis)
-        assertEquals(12, ProxyApiClient.DEFAULT_DOWNLOAD_CONCURRENCY)
+    fun `defaultOkHttpClient and defaultEdgeOkHttpClient configure Render fallback and fast Cloudflare edge timeouts`() {
+        val fallback = ProxyApiClient.defaultOkHttpClient()
+        assertEquals(32, fallback.dispatcher.maxRequests)
+        assertEquals(16, fallback.dispatcher.maxRequestsPerHost)
+        assertEquals(15_000, fallback.connectTimeoutMillis)
+        assertEquals(60_000, fallback.readTimeoutMillis)
+        assertEquals(30_000, fallback.writeTimeoutMillis)
+
+        val edge = ProxyApiClient.defaultEdgeOkHttpClient(fallback)
+        assertEquals(3_500, edge.connectTimeoutMillis)
+        assertEquals(45_000, edge.readTimeoutMillis)
+        assertEquals(30_000, edge.writeTimeoutMillis)
+        assertEquals(5, ProxyApiClient.DEFAULT_DOWNLOAD_CONCURRENCY)
+
+        assertTrue(BuildConfig.TG2WA_PROXY_BASE_URL.isNotBlank())
+        assertTrue(BuildConfig.TG2WA_CF_WORKER_URL.isNotBlank())
     }
 
     @Test
@@ -299,6 +313,313 @@ class ProxyApiClientTest {
             assertEquals("/file/bot999:CUSTOM_TOK/stickers/s0.webp", server.takeRequest().path)
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun `fetchStickerSet throws InvalidStickerPackException on 404 STICKERSET_INVALID`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(404)
+                .setBody(
+                    """{"ok":false,"code":"STICKERSET_INVALID","error":"Sticker pack not found, deleted, or unsupported."}"""
+                )
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setBody(
+                    """{"ok":false,"error_code":400,"description":"Bad Request: sticker set name invalid"}"""
+                )
+        )
+        server.start()
+        try {
+            val client = ProxyApiClient(
+                clientKey = "",
+                telegramApiOrigin = server.url("/").toString()
+            )
+            var thrownProxy: Throwable? = null
+            try {
+                client.fetchStickerSet("MissingPack", baseUrl = server.url("/").toString())
+            } catch (t: Throwable) {
+                thrownProxy = t
+            }
+            assertTrue("Expected InvalidStickerPackException, got $thrownProxy", thrownProxy is InvalidStickerPackException)
+            assertEquals("STICKERSET_INVALID", (thrownProxy as InvalidStickerPackException).errorCode)
+
+            var thrownDirect: Throwable? = null
+            try {
+                client.fetchStickerSet("MissingPack", botToken = "999:CUSTOM_TOK")
+            } catch (t: Throwable) {
+                thrownDirect = t
+            }
+            assertTrue("Expected InvalidStickerPackException for direct bot API, got $thrownDirect", thrownDirect is InvalidStickerPackException)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `fetchStickerSet and downloadStickerFile retry 503 and 429 honoring Retry-After`() = runTest {
+        assertEquals(3_000L, ProxyApiClient.parseRetryAfterMs("3"))
+        assertEquals(15_000L, ProxyApiClient.parseRetryAfterMs("999"))
+        assertNull(ProxyApiClient.parseRetryAfterMs("invalid"))
+
+        val server = MockWebServer()
+        // Attempt 1: 503 cold start; Attempt 2: 429 with Retry-After: 0; Attempt 3: 200 OK
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"SERVICE_UNAVAILABLE"}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .addHeader("Retry-After", "0")
+                .setBody("""{"error":"RATE_LIMITED"}""")
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "name": "RetryPack",
+                      "title": "Retry Pack",
+                      "sticker_type": "regular",
+                      "stickers": []
+                    }
+                    """.trimIndent()
+                )
+        )
+        // Download 429 Retry-After: 0 -> 200 OK
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(429)
+                .addHeader("Retry-After", "0")
+                .setBody("""{"error":"RATE_LIMITED"}""")
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("ok_after_429"))
+        server.start()
+        try {
+            val client = ProxyApiClient(clientKey = "")
+            val pack = client.fetchStickerSet("RetryPack", server.url("/").toString())
+            assertEquals("RetryPack", pack.name)
+
+            val out = File(tempFolder.root, "retry429.webp")
+            client.downloadStickerFile("CAACAgQAAxk429", out, server.url("/").toString())
+            assertEquals("ok_after_429", out.readText())
+            assertEquals(5, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `smart routing uses Cloudflare edge first and sticks to Cloudflare on success`() = runTest {
+        val edgeServer = MockWebServer()
+        val renderServer = MockWebServer()
+        val packJson = """{"name":"EdgePack","title":"Edge Pack","sticker_type":"regular","stickers":[]}"""
+        edgeServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        edgeServer.enqueue(MockResponse().setResponseCode(200).setBody("edge_file_bytes"))
+        edgeServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        edgeServer.start()
+        renderServer.start()
+        try {
+            val router = SmartProxyRouter(
+                edgeBaseUrl = edgeServer.url("/").toString(),
+                fallbackBaseUrl = renderServer.url("/").toString()
+            )
+            val client = ProxyApiClient(
+                okHttpClient = OkHttpClient(),
+                edgeOkHttpClient = OkHttpClient(),
+                router = router,
+                clientKey = ""
+            )
+
+            val p1 = client.fetchStickerSet("EdgePack")
+            assertEquals("EdgePack", p1.name)
+            assertEquals(ProxyBackend.CLOUDFLARE_EDGE, router.activeBackendSnapshot())
+
+            val fileOut = File(tempFolder.root, "edge.webp")
+            client.downloadStickerFile("CAACAgQAAxkEDGE", fileOut)
+            assertEquals("edge_file_bytes", fileOut.readText())
+
+            val p2 = client.fetchStickerSet("EdgePack")
+            assertEquals("EdgePack", p2.name)
+
+            assertEquals(3, edgeServer.requestCount)
+            assertEquals(0, renderServer.requestCount)
+        } finally {
+            edgeServer.shutdown()
+            renderServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `smart routing fails over from blocked or timed-out Cloudflare to Render and caches fallback for 15 minutes`() = runTest {
+        val edgeServer = MockWebServer()
+        val renderServer = MockWebServer()
+        val fakeNow = AtomicLong(1_000_000L)
+        val packJson = """{"name":"FallbackPack","title":"Fallback Pack","sticker_type":"regular","stickers":[]}"""
+
+        // First CF probe times out; second CF probe (after cooldown expires) returns 403 -> third succeeds
+        edgeServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        edgeServer.enqueue(MockResponse().setResponseCode(403).setBody("Forbidden"))
+        edgeServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        edgeServer.start()
+
+        renderServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        renderServer.enqueue(MockResponse().setResponseCode(200).setBody("render_file_bytes"))
+        renderServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        renderServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        renderServer.start()
+        try {
+            val router = SmartProxyRouter(
+                edgeBaseUrl = edgeServer.url("/").toString(),
+                fallbackBaseUrl = renderServer.url("/").toString(),
+                cooldownMs = 15 * 60 * 1000L,
+                nowMillis = { fakeNow.get() }
+            )
+            val shortEdgeClient = OkHttpClient.Builder()
+                .connectTimeout(250, TimeUnit.MILLISECONDS)
+                .readTimeout(250, TimeUnit.MILLISECONDS)
+                .build()
+            val client = ProxyApiClient(
+                okHttpClient = OkHttpClient(),
+                edgeOkHttpClient = shortEdgeClient,
+                router = router,
+                clientKey = ""
+            )
+
+            // Probe 1 times out on edge -> seamlessly succeeds on Render & enters 15-min cooldown
+            val p1 = client.fetchStickerSet("FallbackPack")
+            assertEquals("FallbackPack", p1.name)
+            assertEquals(ProxyBackend.RENDER_FALLBACK, router.activeBackendSnapshot())
+            assertTrue(router.isInCooldownSnapshot())
+            assertEquals(1, edgeServer.requestCount)
+            assertEquals(1, renderServer.requestCount)
+
+            // Inside cooldown (10 min later): downloads and new packs go straight to Render without probing edge
+            fakeNow.addAndGet(10 * 60 * 1000L)
+            val out = File(tempFolder.root, "fallback.webp")
+            client.downloadStickerFile("CAACAgQAAxkFB", out)
+            assertEquals("render_file_bytes", out.readText())
+            val p2 = client.fetchStickerSet("FallbackPack")
+            assertEquals("FallbackPack", p2.name)
+            assertEquals(1, edgeServer.requestCount)
+            assertEquals(3, renderServer.requestCount)
+
+            // Past 15-minute cooldown: probes edge again, gets 403 block, fails over to Render & re-enters cooldown
+            fakeNow.addAndGet(5 * 60 * 1000L + 1L)
+            val p3 = client.fetchStickerSet("FallbackPack")
+            assertEquals("FallbackPack", p3.name)
+            assertEquals(2, edgeServer.requestCount)
+            assertEquals(4, renderServer.requestCount)
+            assertTrue(router.isInCooldownSnapshot())
+        } finally {
+            edgeServer.shutdown()
+            renderServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `network change resets cooldown immediately so Cloudflare edge is retried`() = runTest {
+        val edgeServer = MockWebServer()
+        val renderServer = MockWebServer()
+        val fakeNow = AtomicLong(2_000_000L)
+        val packJson = """{"name":"NetPack","title":"Net Pack","sticker_type":"regular","stickers":[]}"""
+
+        edgeServer.enqueue(MockResponse().setResponseCode(502).setBody("Bad Gateway"))
+        edgeServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        edgeServer.start()
+
+        renderServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        renderServer.start()
+        try {
+            val router = SmartProxyRouter(
+                edgeBaseUrl = edgeServer.url("/").toString(),
+                fallbackBaseUrl = renderServer.url("/").toString(),
+                cooldownMs = 15 * 60 * 1000L,
+                nowMillis = { fakeNow.get() }
+            )
+            val tracker = NetworkResetTracker { router.resetCooldown() }
+            val client = ProxyApiClient(
+                okHttpClient = OkHttpClient(),
+                edgeOkHttpClient = OkHttpClient(),
+                router = router,
+                clientKey = ""
+            )
+
+            // Edge fails with 502 -> Render serves pack & starts cooldown
+            assertEquals("NetPack", client.fetchStickerSet("NetPack").name)
+            assertTrue(router.isInCooldownSnapshot())
+            assertEquals(1, edgeServer.requestCount)
+            assertEquals(1, renderServer.requestCount)
+
+            // Initial network callback observation should not spuriously reset cooldown
+            assertFalse(tracker.onNetworkSignature("net1:vpn=false:wifi=true:cell=false"))
+            assertTrue(router.isInCooldownSnapshot())
+
+            // Switching to cellular / toggling VPN resets cooldown immediately
+            assertTrue(tracker.onNetworkSignature("net1:vpn=true:wifi=true:cell=false"))
+            assertFalse(router.isInCooldownSnapshot())
+
+            // Next request immediately tries Cloudflare edge again even though only 1s elapsed
+            fakeNow.addAndGet(1_000L)
+            assertEquals("NetPack", client.fetchStickerSet("NetPack").name)
+            assertEquals(ProxyBackend.CLOUDFLARE_EDGE, router.activeBackendSnapshot())
+            assertEquals(2, edgeServer.requestCount)
+            assertEquals(1, renderServer.requestCount)
+        } finally {
+            edgeServer.shutdown()
+            renderServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `custom user proxy URL bypasses automatic smart edge routing and disables failover`() = runTest {
+        val edgeServer = MockWebServer()
+        val renderServer = MockWebServer()
+        val customServer = MockWebServer()
+        val packJson = """{"name":"CustomPack","title":"Custom Pack","sticker_type":"regular","stickers":[]}"""
+
+        customServer.enqueue(MockResponse().setResponseCode(200).setBody(packJson))
+        customServer.enqueue(MockResponse().setResponseCode(200).setBody("custom_file_bytes"))
+        customServer.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"FORBIDDEN"}"""))
+        edgeServer.start()
+        renderServer.start()
+        customServer.start()
+        try {
+            val router = SmartProxyRouter(
+                edgeBaseUrl = edgeServer.url("/").toString(),
+                fallbackBaseUrl = renderServer.url("/").toString()
+            )
+            val client = ProxyApiClient(
+                okHttpClient = OkHttpClient(),
+                edgeOkHttpClient = OkHttpClient(),
+                router = router,
+                customProxyUrlProvider = { customServer.url("/").toString() },
+                clientKey = ""
+            )
+
+            assertEquals("CustomPack", client.fetchStickerSet("CustomPack").name)
+            val out = File(tempFolder.root, "custom.webp")
+            client.downloadStickerFile("CAACAgQAAxkCUSTOM", out)
+            assertEquals("custom_file_bytes", out.readText())
+
+            // Even on 403 from custom URL, no automatic switching to Render or Cloudflare occurs
+            var thrown: Throwable? = null
+            try {
+                client.fetchStickerSet("BlockedCustom")
+            } catch (t: Throwable) {
+                thrown = t
+            }
+            assertTrue(thrown is ProxyApiException)
+            assertEquals(3, customServer.requestCount)
+            assertEquals(0, edgeServer.requestCount)
+            assertEquals(0, renderServer.requestCount)
+        } finally {
+            edgeServer.shutdown()
+            renderServer.shutdown()
+            customServer.shutdown()
         }
     }
 }

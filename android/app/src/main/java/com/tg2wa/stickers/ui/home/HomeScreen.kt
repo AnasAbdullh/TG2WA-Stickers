@@ -9,14 +9,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,22 +30,30 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -217,6 +230,8 @@ fun HomeScreen(
     val defaultPublisherName by viewModel.defaultPublisherName.collectAsStateWithLifecycle()
     val savedTelegramPacks by viewModel.savedTelegramPacks.collectAsStateWithLifecycle()
     val autoCrashReportingEnabled by viewModel.autoCrashReportingEnabled.collectAsStateWithLifecycle()
+    val developerNoticesEnabled by viewModel.developerNoticesEnabled.collectAsStateWithLifecycle()
+    val privacyOnboardingCompleted by viewModel.privacyOnboardingCompleted.collectAsStateWithLifecycle()
     val isSendingIssueReport by viewModel.isSendingIssueReport.collectAsStateWithLifecycle()
     val packs by viewModel.packs.collectAsStateWithLifecycle()
     val packGroups by viewModel.packGroups.collectAsStateWithLifecycle()
@@ -224,6 +239,8 @@ fun HomeScreen(
     val conversionProgress by viewModel.conversionProgress.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val bannerUpdate by viewModel.bannerUpdate.collectAsStateWithLifecycle()
+    val activeNotice by viewModel.activeNotice.collectAsStateWithLifecycle()
     val inlineUpdateState by viewModel.inlineUpdateState.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
 
@@ -456,6 +473,16 @@ fun HomeScreen(
                         conversionProgress = conversionProgress,
                         recentPackGroups = packGroups,
                         savedTelegramPacks = savedTelegramPacks,
+                        bannerUpdate = bannerUpdate,
+                        activeNotice = activeNotice,
+                        onViewUpdateClick = viewModel::openAvailableUpdateDialog,
+                        onDismissUpdateBanner = viewModel::dismissUpdateBanner,
+                        onOpenNoticeAction = { url ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        },
+                        onDismissNotice = viewModel::dismissNotice,
                         onInputChange = viewModel::onInputChanged,
                         onPasteClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -519,6 +546,7 @@ fun HomeScreen(
                         themeMode = themeMode,
                         defaultPublisherName = defaultPublisherName,
                         autoCrashReportingEnabled = autoCrashReportingEnabled,
+                        developerNoticesEnabled = developerNoticesEnabled,
                         hasPacksToExport = packs.isNotEmpty(),
                         isBackupBusy = isBackupBusy,
                         onCheckForUpdates = { viewModel.checkForUpdatesManually() },
@@ -538,6 +566,9 @@ fun HomeScreen(
                         },
                         onAutoCrashReportingChange = { enabled ->
                             viewModel.setAutoCrashReportingEnabled(enabled)
+                        },
+                        onDeveloperNoticesChange = { enabled ->
+                            viewModel.setDeveloperNoticesEnabled(enabled)
                         },
                         onReportIssueClick = { showReportIssueDialog = true },
                         onOpenAdvancedSettings = onOpenAdvancedSettings,
@@ -649,5 +680,189 @@ fun HomeScreen(
                 viewModel.dismissUpdateDialog()
             }
         )
+    }
+
+    if (!privacyOnboardingCompleted) {
+        PrivacyOnboardingSheet(
+            onContinue = { crashReportsOptIn, noticesOptIn ->
+                viewModel.completePrivacyOnboarding(
+                    crashReportsEnabled = crashReportsOptIn,
+                    developerNoticesEnabled = noticesOptIn
+                )
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PrivacyOnboardingSheet(
+    onContinue: (crashReportsEnabled: Boolean, developerNoticesEnabled: Boolean) -> Unit
+) {
+    val oceanic = MaterialTheme.oceanicColors
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden }
+    )
+    var crashReportsOptIn by remember { mutableStateOf(false) }
+    var developerNoticesOptIn by remember { mutableStateOf(true) }
+
+    val switchColors = if (oceanic.isDark) {
+        SwitchDefaults.colors(
+            checkedThumbColor = Color(0xFF07131C),
+            checkedTrackColor = oceanic.mint,
+            checkedBorderColor = oceanic.mint,
+            uncheckedThumbColor = Color(0xFFE2EEF8),
+            uncheckedTrackColor = Color(0xFF1E3244),
+            uncheckedBorderColor = Color(0xFF5682A3)
+        )
+    } else {
+        SwitchDefaults.colors(
+            checkedTrackColor = oceanic.mint,
+            checkedBorderColor = oceanic.mint
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {},
+        sheetState = sheetState,
+        dragHandle = null,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
+        containerColor = oceanic.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = oceanic.mint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, oceanic.mint.copy(alpha = 0.4f)),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = oceanic.mint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.privacy_onboarding_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = oceanic.textPrimary
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.privacy_onboarding_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = oceanic.textMuted
+            )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = oceanic.surfaceInset,
+                border = BorderStroke(1.dp, oceanic.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.auto_crash_reports_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = oceanic.textPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.privacy_crash_reports_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = oceanic.textMuted
+                            )
+                        }
+                        Switch(
+                            checked = crashReportsOptIn,
+                            onCheckedChange = { crashReportsOptIn = it },
+                            colors = switchColors
+                        )
+                    }
+
+                    HorizontalDivider(color = oceanic.border, thickness = 1.dp)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.developer_notices_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = oceanic.textPrimary
+                            )
+                            Text(
+                                text = stringResource(R.string.developer_notices_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = oceanic.textMuted
+                            )
+                        }
+                        Switch(
+                            checked = developerNoticesOptIn,
+                            onCheckedChange = { developerNoticesOptIn = it },
+                            colors = switchColors
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.privacy_updates_note),
+                style = MaterialTheme.typography.labelSmall,
+                color = oceanic.textMuted
+            )
+
+            Button(
+                onClick = { onContinue(crashReportsOptIn, developerNoticesOptIn) },
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = oceanic.mint,
+                    contentColor = oceanic.onAccent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.privacy_onboarding_continue),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
     }
 }

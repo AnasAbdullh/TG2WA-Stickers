@@ -1118,12 +1118,14 @@ fun PackDetailScreen(
             isExporting = isExportingMedia,
             exportCurrent = exportProgress.first,
             exportTotal = exportProgress.second,
-            onSelectFormat = { format ->
+            previewFile = exportTargets.firstOrNull()?.let { java.io.File(it.filePath) },
+            onSelectFormat = { format, outlineConfig ->
                 viewModel.exportStickersToMedia(
                     stickers = exportTargets,
                     packName = cleanCurrentName,
                     isAnimated = currentPack.animatedStickerPack,
-                    format = format
+                    format = format,
+                    outlineConfig = outlineConfig
                 ) {
                     exportTargets = emptyList()
                 }

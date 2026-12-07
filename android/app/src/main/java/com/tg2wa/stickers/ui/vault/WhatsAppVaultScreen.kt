@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,12 +93,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.domain.export.StickerOutlineConfig
 import com.tg2wa.stickers.domain.metadata.ResignDestinationMode
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackSplitter
+import com.tg2wa.stickers.domain.vault.VaultSortOrder
 import com.tg2wa.stickers.domain.vault.VaultStickerItem
 import com.tg2wa.stickers.domain.vault.VaultStickerScanner
+import com.tg2wa.stickers.ui.common.CheckerboardBackground
 import com.tg2wa.stickers.ui.common.MediaExportSheet
+import com.tg2wa.stickers.ui.common.StickerOutlineSelector
 import com.tg2wa.stickers.ui.home.OceanicCard
 import com.tg2wa.stickers.ui.theme.oceanicColors
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
@@ -116,6 +121,7 @@ fun WhatsAppVaultScreen(
     val filteredItems by viewModel.filteredItems.collectAsStateWithLifecycle()
     val hasAnyItems by viewModel.hasAnyItems.collectAsStateWithLifecycle()
     val filter by viewModel.filter.collectAsStateWithLifecycle()
+    val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
     val selectedItems by viewModel.selectedItems.collectAsStateWithLifecycle()
@@ -133,6 +139,7 @@ fun WhatsAppVaultScreen(
     var showExportSheet by remember { mutableStateOf(false) }
     var previewItem by remember { mutableStateOf<VaultStickerItem?>(null) }
     var folderMenuExpanded by remember { mutableStateOf(false) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
 
     val isConsumerInstalled = remember(context) {
         WhitelistCheck.isPackageInstalled(context, WhitelistCheck.CONSUMER_WHATSAPP_PACKAGE_NAME)
@@ -417,37 +424,114 @@ fun WhatsAppVaultScreen(
                     )
                 }
             } else {
-                LazyRow(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(VaultTypeFilter.entries) { entry ->
-                        val labelRes = when (entry) {
-                            VaultTypeFilter.ALL -> R.string.filter_all
-                            VaultTypeFilter.ANIMATED -> R.string.filter_animated
-                            VaultTypeFilter.STATIC -> R.string.filter_static
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(VaultTypeFilter.entries) { entry ->
+                            val labelRes = when (entry) {
+                                VaultTypeFilter.ALL -> R.string.filter_all
+                                VaultTypeFilter.ANIMATED -> R.string.filter_animated
+                                VaultTypeFilter.STATIC -> R.string.filter_static
+                            }
+                            val selected = entry == filter
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.setFilter(entry) },
+                                label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
+                                shape = RoundedCornerShape(50),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = oceanic.border,
+                                    selectedBorderColor = oceanic.cyan
+                                ),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = oceanic.surface,
+                                    labelColor = oceanic.textMuted,
+                                    selectedContainerColor = oceanic.cyan,
+                                    selectedLabelColor = oceanic.onAccent
+                                )
+                            )
                         }
-                        val selected = entry == filter
+                    }
+
+                    Box {
+                        val sortShortLabel = when (sortOrder) {
+                            VaultSortOrder.NEWEST -> R.string.vault_sort_newest_short
+                            VaultSortOrder.OLDEST -> R.string.vault_sort_oldest_short
+                            VaultSortOrder.SIGNATURE -> R.string.vault_sort_signature_short
+                        }
                         FilterChip(
-                            selected = selected,
-                            onClick = { viewModel.setFilter(entry) },
-                            label = { Text(stringResource(labelRes), maxLines = 1, softWrap = false) },
+                            selected = sortOrder != VaultSortOrder.NEWEST,
+                            onClick = { sortMenuExpanded = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.SwapVert,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(sortShortLabel),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
                             shape = RoundedCornerShape(50),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
-                                selected = selected,
+                                selected = sortOrder != VaultSortOrder.NEWEST,
                                 borderColor = oceanic.border,
                                 selectedBorderColor = oceanic.cyan
                             ),
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = oceanic.surface,
-                                labelColor = oceanic.textMuted,
-                                selectedContainerColor = oceanic.cyan,
-                                selectedLabelColor = oceanic.onAccent
+                                labelColor = oceanic.textPrimary,
+                                iconColor = oceanic.cyan,
+                                selectedContainerColor = oceanic.cyan.copy(alpha = 0.16f),
+                                selectedLabelColor = oceanic.cyan,
+                                selectedLeadingIconColor = oceanic.cyan
                             )
                         )
+
+                        DropdownMenu(
+                            expanded = sortMenuExpanded,
+                            onDismissRequest = { sortMenuExpanded = false }
+                        ) {
+                            val sortOptions = listOf(
+                                VaultSortOrder.NEWEST to R.string.vault_sort_newest,
+                                VaultSortOrder.OLDEST to R.string.vault_sort_oldest,
+                                VaultSortOrder.SIGNATURE to R.string.vault_sort_signature
+                            )
+                            sortOptions.forEach { (option, labelRes) ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(labelRes)) },
+                                    trailingIcon = if (sortOrder == option) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = oceanic.cyan,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        viewModel.setSortOrder(option)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -551,14 +635,14 @@ fun WhatsAppVaultScreen(
             existingPacks = existingPacks,
             isBusy = isResigning,
             hasSafSources = activeActionItems.any { it.sourceUri != null },
-            onConfirmNewPack = { title, pub, deleteOriginals ->
-                viewModel.resignToNewPack(title, pub, deleteOriginals) { newPackId ->
+            onConfirmNewPack = { title, pub, deleteOriginals, outlineConfig ->
+                viewModel.resignToNewPack(title, pub, deleteOriginals, outlineConfig) { newPackId ->
                     showResignSheet = false
                     onOpenPackDetail(newPackId)
                 }
             },
-            onConfirmExistingPack = { targetPack, deleteOriginals ->
-                viewModel.appendToExistingPack(targetPack, deleteOriginals) { targetId ->
+            onConfirmExistingPack = { targetPack, deleteOriginals, outlineConfig ->
+                viewModel.appendToExistingPack(targetPack, deleteOriginals, outlineConfig) { targetId ->
                     showResignSheet = false
                     onOpenPackDetail(targetId)
                 }
@@ -579,8 +663,9 @@ fun WhatsAppVaultScreen(
         isExporting = isExportingMedia,
         exportCurrent = exportProgress.first,
         exportTotal = exportProgress.second,
-        onSelectFormat = { format ->
-            viewModel.exportSelectedMedia(format) {
+        previewFile = activeActionItems.firstOrNull()?.cachedFile,
+        onSelectFormat = { format, outlineConfig ->
+            viewModel.exportSelectedMedia(format, outlineConfig) {
                 showExportSheet = false
             }
         },
@@ -813,18 +898,18 @@ private fun VaultQuickPreviewSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
+            CheckerboardBackground(
                 modifier = Modifier
                     .size(180.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(oceanic.surfaceInset)
-                    .padding(14.dp),
-                contentAlignment = Alignment.Center
+                    .padding(0.dp)
             ) {
                 AsyncImage(
                     model = previewModel,
                     contentDescription = item.displayName,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
                     contentScale = ContentScale.Fit
                 )
             }
@@ -936,13 +1021,15 @@ private fun VaultResignBottomSheet(
     existingPacks: List<StickerPack>,
     isBusy: Boolean,
     hasSafSources: Boolean,
-    onConfirmNewPack: (title: String, publisher: String, deleteOriginals: Boolean) -> Unit,
-    onConfirmExistingPack: (targetPack: StickerPack, deleteOriginals: Boolean) -> Unit,
+    onConfirmNewPack: (title: String, publisher: String, deleteOriginals: Boolean, outlineConfig: StickerOutlineConfig) -> Unit,
+    onConfirmExistingPack: (targetPack: StickerPack, deleteOriginals: Boolean, outlineConfig: StickerOutlineConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val oceanic = MaterialTheme.oceanicColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val selectionIsAnimated = selectedItems.firstOrNull()?.isAnimated ?: false
+    var outlineConfig by remember { mutableStateOf(StickerOutlineConfig()) }
     val compatibleExisting = remember(existingPacks, selectionIsAnimated, selectedItems.size) {
         existingPacks.filter { pack ->
             pack.animatedStickerPack == selectionIsAnimated &&
@@ -1107,6 +1194,42 @@ private fun VaultResignBottomSheet(
                 }
             }
 
+            if (!selectionIsAnimated) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    val sampleFile = selectedItems.firstOrNull()?.cachedFile
+                    if (sampleFile != null) {
+                        CheckerboardBackground(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(sampleFile)
+                                    .size(192)
+                                    .build(),
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(6.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        StickerOutlineSelector(
+                            config = outlineConfig,
+                            enabled = !isBusy,
+                            onConfigChange = { outlineConfig = it }
+                        )
+                    }
+                }
+            }
+
             if (hasSafSources) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1160,11 +1283,11 @@ private fun VaultResignBottomSheet(
                     if (mode == ResignDestinationMode.NEW_PACK) {
                         val resolvedTitle = packTitle.trim().ifEmpty { "WhatsApp Vault" }
                         val resolvedPub = publisher.trim().ifEmpty { defaultPublisher }
-                        onConfirmNewPack(resolvedTitle, resolvedPub, deleteOriginals)
+                        onConfirmNewPack(resolvedTitle, resolvedPub, deleteOriginals, outlineConfig)
                     } else {
                         val dest = compatibleExisting.firstOrNull { it.identifier == selectedExistingId }
                             ?: return@Button
-                        onConfirmExistingPack(dest, deleteOriginals)
+                        onConfirmExistingPack(dest, deleteOriginals, outlineConfig)
                     }
                 },
                 enabled = canConfirm,

@@ -16,6 +16,9 @@ val localProps = Properties().apply {
 val proxyBaseUrl: String = (project.findProperty("TG2WA_PROXY_BASE_URL") as String?)
     ?: localProps.getProperty("TG2WA_PROXY_BASE_URL")
     ?: "https://tg2wa-proxy.onrender.com"
+val cfWorkerUrl: String = (project.findProperty("TG2WA_CF_WORKER_URL") as String?)
+    ?: localProps.getProperty("TG2WA_CF_WORKER_URL")
+    ?: "https://tg2wa-sticker-proxy.anas-tg2wa.workers.dev"
 val proxyClientKey: String = (project.findProperty("TG2WA_PROXY_CLIENT_KEY") as String?)
     ?: localProps.getProperty("TG2WA_PROXY_CLIENT_KEY")
     ?: ""
@@ -40,6 +43,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PROXY_BASE_URL", "\"$proxyBaseUrl\"")
+        buildConfigField("String", "TG2WA_PROXY_BASE_URL", "\"$proxyBaseUrl\"")
+        buildConfigField("String", "TG2WA_CF_WORKER_URL", "\"$cfWorkerUrl\"")
         buildConfigField("String", "PROXY_CLIENT_KEY", "\"$proxyClientKey\"")
     }
 

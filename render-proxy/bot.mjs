@@ -1,7 +1,3 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import crypto from "node:crypto";
 import JSZip from "jszip";
 import sharp from "sharp";
 
@@ -18,12 +14,14 @@ const STICKER_PACK_URL_REGEX =
   /(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:addstickers|addemoji)\/([a-zA-Z0-9_]{1,64})(?:[/?#][^\s]*)?/i;
 
 const MAX_STICKERS_PER_CHUNK = 30;
+const MIN_STICKERS_PER_CHUNK = 3;
 const MAX_MEDIA_GROUP_ITEMS = 10;
 const BATCH_SIZE = 3;
 const PROGRESS_THROTTLE_MS = 3500;
 const MAX_STATIC_WEBP_BYTES = 100 * 1024;
 const USER_RATE_WINDOW_MS = 10 * 60 * 1000;
 const USER_RATE_MAX_PACKS = 3;
+const MAX_RATE_CACHE = 5000;
 const MAX_QUEUE_SIZE = 20;
 const MAX_LANG_CACHE = 5000;
 const AUTHOR_NAME = "TG2WA Stickers";
@@ -34,11 +32,26 @@ export function extractPackName(text) {
   return match ? match[1] : null;
 }
 
-export function chunkArray(items, size = MAX_STICKERS_PER_CHUNK) {
+export function chunkArray(
+  items,
+  size = MAX_STICKERS_PER_CHUNK,
+  minLastChunk = MIN_STICKERS_PER_CHUNK
+) {
   if (!Array.isArray(items) || items.length === 0) return [];
   const chunks = [];
   for (let i = 0; i < items.length; i += size) {
     chunks.push(items.slice(i, i + size));
+  }
+  if (chunks.length >= 2 && minLastChunk > 1) {
+    const last = chunks[chunks.length - 1];
+    const prev = chunks[chunks.length - 2];
+    if (last.length < minLastChunk) {
+      const needed = minLastChunk - last.length;
+      if (prev.length - needed >= minLastChunk) {
+        const moved = prev.splice(prev.length - needed, needed);
+        last.unshift(...moved);
+      }
+    }
   }
   return chunks;
 }
@@ -54,13 +67,53 @@ export async function convertToStickerWebp(inputBuffer) {
     return inputBuffer;
   }
 
-  return sharp(inputBuffer)
-    .resize(512, 512, {
-      fit: "contain",
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-    })
-    .webp({ quality: 80, effort: 1 })
-    .toBuffer();
+  let smallest = null;
+  for (const quality of [80, 65, 50, 35, 22, 12]) {
+    const candidate = await sharp(inputBuffer)
+      .resize(512, 512, {
+        fit: "contain",
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .webp({ quality, effort: 1 })
+      .toBuffer();
+    if (!smallest || candidate.length < smallest.length) {
+      smallest = candidate;
+    }
+    if (candidate.length <= MAX_STATIC_WEBP_BYTES) {
+      return candidate;
+    }
+  }
+
+  // Fallback downscale centered inside 512x512 transparent canvas if 512px still exceeds 100 KB
+  for (const innerDim of [384, 256]) {
+    const scaled = await sharp(inputBuffer)
+      .resize(innerDim, innerDim, {
+        fit: "contain",
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .toBuffer();
+    const pad = Math.floor((512 - innerDim) / 2);
+    for (const quality of [30, 15]) {
+      const candidate = await sharp(scaled)
+        .extend({
+          top: pad,
+          bottom: 512 - innerDim - pad,
+          left: pad,
+          right: 512 - innerDim - pad,
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+        })
+        .webp({ quality, effort: 2 })
+        .toBuffer();
+      if (!smallest || candidate.length < smallest.length) {
+        smallest = candidate;
+      }
+      if (candidate.length <= MAX_STATIC_WEBP_BYTES) {
+        return candidate;
+      }
+    }
+  }
+
+  return smallest;
 }
 
 export async function generateTrayPng(inputBuffer) {
@@ -266,7 +319,10 @@ function buildSummaryMessage({
 }
 
 export async function registerTelegramWebhook(env = process.env, fetchImpl = globalThis.fetch) {
-  const botToken = typeof env.BOT_TOKEN === "string" ? env.BOT_TOKEN.trim() : "";
+  const botToken =
+    (typeof env.BOT_TOKEN === "string" && env.BOT_TOKEN.trim()) ||
+    (typeof env.TELEGRAM_BOT_TOKEN === "string" && env.TELEGRAM_BOT_TOKEN.trim()) ||
+    "";
   const rawWebhookUrl =
     (typeof env.WEBHOOK_URL === "string" && env.WEBHOOK_URL.trim()) ||
     (typeof env.RENDER_EXTERNAL_URL === "string" && env.RENDER_EXTERNAL_URL.trim()) ||
@@ -353,13 +409,28 @@ export function createTelegramBot(
     userLangs.set(userId, lang);
   }
 
-  function checkAndRecordUserRate(userId) {
+  function pruneUserRateHistory(now) {
+    if (userRateHistory.size === 0) return;
+    for (const [key, timestamps] of userRateHistory.entries()) {
+      const fresh = timestamps.filter((ts) => now - ts < USER_RATE_WINDOW_MS);
+      if (fresh.length === 0) {
+        userRateHistory.delete(key);
+      } else if (fresh.length !== timestamps.length) {
+        userRateHistory.set(key, fresh);
+      }
+    }
+    while (userRateHistory.size > MAX_RATE_CACHE) {
+      const oldestKey = userRateHistory.keys().next().value;
+      if (oldestKey === undefined) break;
+      userRateHistory.delete(oldestKey);
+    }
+  }
+
+  function checkUserRateLimit(userId) {
     const now = nowFn();
-    const recent = (userRateHistory.get(userId) || []).filter(
-      (ts) => now - ts < USER_RATE_WINDOW_MS
-    );
+    pruneUserRateHistory(now);
+    const recent = userRateHistory.get(userId) || [];
     if (recent.length >= USER_RATE_MAX_PACKS) {
-      userRateHistory.set(userId, recent);
       const oldest = recent[0];
       const waitMinutes = Math.max(
         1,
@@ -367,9 +438,17 @@ export function createTelegramBot(
       );
       return { allowed: false, waitMinutes };
     }
+    return { allowed: true };
+  }
+
+  function recordUserRate(userId) {
+    const now = nowFn();
+    pruneUserRateHistory(now);
+    const recent = (userRateHistory.get(userId) || []).filter(
+      (ts) => now - ts < USER_RATE_WINDOW_MS
+    );
     recent.push(now);
     userRateHistory.set(userId, recent);
-    return { allowed: true };
   }
 
   async function tgCall(method, body) {
@@ -491,7 +570,6 @@ export function createTelegramBot(
   async function runConversionJob(job) {
     const { chatId, userId, packName, lang, statusMessageId } = job;
     const msg = getMessages(lang);
-    const jobTempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tg2wa-bot-"));
 
     try {
       await safeEditMessage(chatId, statusMessageId, msg.fetching);
@@ -513,6 +591,9 @@ export function createTelegramBot(
         await safeEditMessage(chatId, statusMessageId, msg.emptyPack);
         return;
       }
+
+      // Deduct quota only after confirming the Telegram pack exists and has stickers
+      recordUserRate(userId);
 
       const estimatedParts = Math.ceil(stickers.length / MAX_STICKERS_PER_CHUNK);
       await safeEditMessage(
@@ -601,13 +682,6 @@ export function createTelegramBot(
           stickerBuffers: chunks[0],
         });
 
-        const tempZipPath = path.join(
-          jobTempDir,
-          `${crypto.randomUUID()}.wastickers`
-        );
-        await fs.writeFile(tempZipPath, zipBuffer);
-        await fs.unlink(tempZipPath).catch(() => {});
-
         await sendWastickersDocument({
           chatId,
           filename: `${safeFileBase}.wastickers`,
@@ -617,7 +691,8 @@ export function createTelegramBot(
       } else {
         const chunkGroups = chunkArray(
           chunks.map((stickerBuffers, idx) => ({ partNum: idx + 1, stickerBuffers })),
-          MAX_MEDIA_GROUP_ITEMS
+          MAX_MEDIA_GROUP_ITEMS,
+          2
         );
 
         for (const group of chunkGroups) {
@@ -634,12 +709,6 @@ export function createTelegramBot(
               trayPngBuffer,
               stickerBuffers: entry.stickerBuffers,
             });
-            const tempZipPath = path.join(
-              jobTempDir,
-              `${crypto.randomUUID()}.wastickers`
-            );
-            await fs.writeFile(tempZipPath, zipBuffer);
-            await fs.unlink(tempZipPath).catch(() => {});
 
             mediaItems.push({
               filename: `${safeFileBase}_part${entry.partNum}.wastickers`,
@@ -674,7 +743,6 @@ export function createTelegramBot(
       await safeEditMessage(chatId, statusMessageId, msg.failed);
     } finally {
       activeUsers.delete(userId);
-      await fs.rm(jobTempDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -783,7 +851,7 @@ export function createTelegramBot(
       return;
     }
 
-    const rate = checkAndRecordUserRate(userId);
+    const rate = checkUserRateLimit(userId);
     if (!rate.allowed) {
       await tgCall("sendMessage", {
         chat_id: chatId,

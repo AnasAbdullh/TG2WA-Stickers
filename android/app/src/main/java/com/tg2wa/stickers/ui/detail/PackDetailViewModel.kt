@@ -7,8 +7,10 @@ import androidx.lifecycle.viewModelScope
 import com.tg2wa.stickers.R
 import com.tg2wa.stickers.TG2WAApplication
 import com.tg2wa.stickers.domain.converter.LocalMediaClassifier
+import com.tg2wa.stickers.domain.converter.MediaFileValidator
 import com.tg2wa.stickers.domain.export.ExportableStickerSource
 import com.tg2wa.stickers.domain.export.MediaExportFormat
+import com.tg2wa.stickers.domain.export.StickerOutlineConfig
 import com.tg2wa.stickers.domain.model.StickerItem
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackGroupHelper
@@ -136,6 +138,13 @@ class PackDetailViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setTrayIconFromUri(pack: StickerPack, uri: Uri) {
         viewModelScope.launch {
+            val isValid = withContext(Dispatchers.IO) {
+                MediaFileValidator.isValidImageOrSticker(app, uri)
+            }
+            if (!isValid) {
+                _feedbackMessage.value = app.getString(R.string.error_invalid_or_corrupted_media)
+                return@launch
+            }
             val tempDir = File(app.cacheDir, "tray_pick_${UUID.randomUUID()}")
             try {
                 val copied = withContext(Dispatchers.IO) {
@@ -227,6 +236,7 @@ class PackDetailViewModel(application: Application) : AndroidViewModel(applicati
         packName: String,
         isAnimated: Boolean,
         format: MediaExportFormat,
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
         onFinished: () -> Unit
     ) {
         if (stickers.isEmpty() || _isExportingMedia.value) return
@@ -242,7 +252,11 @@ class PackDetailViewModel(application: Application) : AndroidViewModel(applicati
                         isAnimated = isAnimated
                     )
                 }
-                val res = mediaExporter.exportBatch(sources, format) { done, total ->
+                val res = mediaExporter.exportBatch(
+                    sources = sources,
+                    format = format,
+                    outlineConfig = outlineConfig
+                ) { done, total ->
                     _exportProgress.value = done to total
                 }
                 res.fold(
@@ -263,8 +277,12 @@ class PackDetailViewModel(application: Application) : AndroidViewModel(applicati
                         }
                         onFinished()
                     },
-                    onFailure = {
-                        _feedbackMessage.value = app.getString(R.string.export_failed_toast)
+                    onFailure = { err ->
+                        _feedbackMessage.value = if (err is SecurityException) {
+                            app.getString(R.string.export_storage_permission_needed)
+                        } else {
+                            app.getString(R.string.export_failed_toast)
+                        }
                     }
                 )
             } finally {

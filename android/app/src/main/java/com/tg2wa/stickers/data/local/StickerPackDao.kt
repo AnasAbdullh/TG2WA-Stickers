@@ -51,6 +51,25 @@ interface StickerPackDao {
     @Query("SELECT * FROM sticker_packs ORDER BY createdAt DESC")
     fun getAllPacksWithStickers(): List<StickerPackWithStickers>
 
+    @Query("SELECT * FROM sticker_packs ORDER BY createdAt DESC")
+    fun getAllPackEntities(): List<StickerPackEntity>
+
+    @Query("SELECT * FROM sticker_packs WHERE sourceTelegramName = :sourceTelegramName")
+    fun getPackEntitiesBySourceTelegramName(sourceTelegramName: String): List<StickerPackEntity>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM sticker_packs
+        WHERE identifier IN (
+            SELECT packIdentifier FROM stickers WHERE isSelected = 1
+            GROUP BY packIdentifier HAVING COUNT(*) >= 3
+        )
+        ORDER BY createdAt DESC
+        """
+    )
+    fun getExportablePacksWithStickers(): List<StickerPackWithStickers>
+
     @Transaction
     @Query("SELECT * FROM sticker_packs WHERE identifier = :identifier LIMIT 1")
     fun getPackWithStickers(identifier: String): StickerPackWithStickers?

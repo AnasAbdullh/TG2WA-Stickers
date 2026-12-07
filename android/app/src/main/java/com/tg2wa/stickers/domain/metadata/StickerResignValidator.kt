@@ -8,6 +8,8 @@ import com.tg2wa.stickers.domain.converter.StaticWebpConverter
 import com.tg2wa.stickers.domain.converter.WebmVideoConverter
 import com.tg2wa.stickers.domain.converter.WhatsAppValidationSpec
 import com.tg2wa.stickers.domain.export.AnimatedWebpFrameDecoder
+import com.tg2wa.stickers.domain.export.StickerOutlineConfig
+import com.tg2wa.stickers.domain.export.StickerOutlineProcessor
 import com.tg2wa.stickers.domain.splitter.PackSplitResult
 import com.tg2wa.stickers.domain.splitter.PackSplitter
 import com.tg2wa.stickers.domain.splitter.SplitCandidate
@@ -117,7 +119,8 @@ class StickerResignProcessor(
         meta: StickerMetadata,
         isAnimated: Boolean,
         androidLink: String = "",
-        iosLink: String = ""
+        iosLink: String = "",
+        outlineConfig: StickerOutlineConfig = StickerOutlineConfig()
     ): Result<File> = withContext(Dispatchers.Default) {
         runCatching {
             if (!sourceFile.exists() || sourceFile.length() == 0L) {
@@ -125,58 +128,76 @@ class StickerResignProcessor(
             }
             outputFile.parentFile?.mkdirs()
 
-            val rawBytes = sourceFile.readBytes()
-            require(WebpMetadataEditor.isWebp(rawBytes)) { "Not a valid RIFF/WEBP file: ${sourceFile.name}" }
-
-            val signedBytes = WebpMetadataEditor.writeMetadata(
-                bytes = rawBytes,
-                meta = meta,
-                androidLink = androidLink,
-                iosLink = iosLink
-            )
-            outputFile.writeBytes(signedBytes)
-
-            val issue = validatePostExif(outputFile, isAnimated)
-            if (issue == null) {
-                return@runCatching outputFile
+            var workingSource = sourceFile
+            var outlineTempDir: File? = null
+            if (!isAnimated && outlineConfig.isEnabled) {
+                val tmpDir = File(tempRootDir, "outline_${UUID.randomUUID()}").apply { mkdirs() }
+                outlineTempDir = tmpDir
+                workingSource = StickerOutlineProcessor.applyOutlineToStaticFile(
+                    sourceFile = sourceFile,
+                    outputPngFile = File(tmpDir, "outlined.png"),
+                    outputWebpFile = File(tmpDir, "outlined.webp"),
+                    config = outlineConfig,
+                    staticWebpConverter = staticWebpConverter
+                ).getOrThrow()
             }
 
-            // Borderline size or non-512x512 dimensions: re-compress under safety cap then re-sign.
-            val workDir = File(tempRootDir, "resign_fb_${UUID.randomUUID()}").apply { mkdirs() }
             try {
-                val recompressedFile = File(workDir, "recompressed.webp")
-                val recompressedOk = if (isAnimated) {
-                    recompressAnimatedWebp(sourceFile, recompressedFile)
-                } else {
-                    staticWebpConverter.convert(
-                        inputFile = sourceFile,
-                        outputFile = recompressedFile,
-                        maxOutputBytes = WhatsAppValidationSpec.STATIC_SAFETY_MAX_BYTES,
-                        allowPassthrough = false
-                    ).isSuccess
-                }
+                val rawBytes = workingSource.readBytes()
+                require(WebpMetadataEditor.isWebp(rawBytes)) { "Not a valid RIFF/WEBP file: ${workingSource.name}" }
 
-                if (!recompressedOk || !recompressedFile.exists() || recompressedFile.length() == 0L) {
-                    outputFile.delete()
-                    error("Post-EXIF fallback re-compression failed ($issue)")
-                }
-
-                val reSigned = WebpMetadataEditor.writeMetadata(
-                    bytes = recompressedFile.readBytes(),
+                val signedBytes = WebpMetadataEditor.writeMetadata(
+                    bytes = rawBytes,
                     meta = meta,
                     androidLink = androidLink,
                     iosLink = iosLink
                 )
-                outputFile.writeBytes(reSigned)
+                outputFile.writeBytes(signedBytes)
 
-                val finalIssue = validatePostExif(outputFile, isAnimated)
-                if (finalIssue != null) {
-                    outputFile.delete()
-                    error("Sticker still failed WhatsApp validation after EXIF guard: $finalIssue")
+                val issue = validatePostExif(outputFile, isAnimated)
+                if (issue == null) {
+                    return@runCatching outputFile
                 }
-                outputFile
+
+                // Borderline size or non-512x512 dimensions: re-compress under safety cap then re-sign.
+                val workDir = File(tempRootDir, "resign_fb_${UUID.randomUUID()}").apply { mkdirs() }
+                try {
+                    val recompressedFile = File(workDir, "recompressed.webp")
+                    val recompressedOk = if (isAnimated) {
+                        recompressAnimatedWebp(workingSource, recompressedFile)
+                    } else {
+                        staticWebpConverter.convert(
+                            inputFile = workingSource,
+                            outputFile = recompressedFile,
+                            maxOutputBytes = WhatsAppValidationSpec.STATIC_SAFETY_MAX_BYTES,
+                            allowPassthrough = false
+                        ).isSuccess
+                    }
+
+                    if (!recompressedOk || !recompressedFile.exists() || recompressedFile.length() == 0L) {
+                        outputFile.delete()
+                        error("Post-EXIF fallback re-compression failed ($issue)")
+                    }
+
+                    val reSigned = WebpMetadataEditor.writeMetadata(
+                        bytes = recompressedFile.readBytes(),
+                        meta = meta,
+                        androidLink = androidLink,
+                        iosLink = iosLink
+                    )
+                    outputFile.writeBytes(reSigned)
+
+                    val finalIssue = validatePostExif(outputFile, isAnimated)
+                    if (finalIssue != null) {
+                        outputFile.delete()
+                        error("Sticker still failed WhatsApp validation after EXIF guard: $finalIssue")
+                    }
+                    outputFile
+                } finally {
+                    workDir.deleteRecursively()
+                }
             } finally {
-                workDir.deleteRecursively()
+                outlineTempDir?.deleteRecursively()
             }
         }
     }

@@ -18,6 +18,14 @@
 -keep class com.tg2wa.stickers.update.** { *; }
 -keep class com.tg2wa.stickers.reporting.** { *; }
 
+# Saved Telegram pack preferences JSON model & serializer
+-keep class com.tg2wa.stickers.SavedTelegramPackRecord { *; }
+-keep class com.tg2wa.stickers.SavedTelegramPackRecord$Companion { *; }
+-keep class com.tg2wa.stickers.SavedTelegramPackRecord$$serializer { *; }
+-keepclassmembers class com.tg2wa.stickers.SavedTelegramPackRecord {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
 # Kotlinx Serialization runtime & generated serializers
 -keepattributes SourceFile,LineNumberTable
 -keepclassmembers class kotlinx.serialization.json.** {
