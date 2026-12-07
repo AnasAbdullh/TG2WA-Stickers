@@ -51,12 +51,33 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-m2-v1
+
+      - name: Pre-fetch Robolectric SDK 14 jar with retries
+        run: |
+          JAR_REL="org/robolectric/android-all-instrumented/14-robolectric-10818077-i7/android-all-instrumented-14-robolectric-10818077-i7.jar"
+          TARGET="$HOME/.m2/repository/$JAR_REL"
+          if [ ! -f "$TARGET" ]; then
+            mkdir -p "$(dirname "$TARGET")"
+            curl --retry 5 --retry-delay 3 -fSL \
+              "https://maven-central.storage-download.googleapis.com/maven2/$JAR_REL" \
+              -o "$TARGET.tmp" || \
+            curl --retry 5 --retry-delay 3 -fSL \
+              "https://repo1.maven.org/maven2/$JAR_REL" \
+              -o "$TARGET.tmp"
+            mv "$TARGET.tmp" "$TARGET"
+          fi
+
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
       - name: Run Android debug unit tests
         working-directory: android
-        run: ./gradlew testDebugUnitTest --no-daemon --console=plain
+        run: ./gradlew testDebugUnitTest --no-daemon --console=plain -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 -Drobolectric.dependency.repo.id=google-maven-central
 
       - name: Upload JUnit XML test reports on failure
         if: failure()
