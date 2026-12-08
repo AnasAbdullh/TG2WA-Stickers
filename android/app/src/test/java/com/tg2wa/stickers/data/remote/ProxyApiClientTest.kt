@@ -83,10 +83,11 @@ class ProxyApiClientTest {
         assertEquals(30_000, fallback.writeTimeoutMillis)
 
         val edge = ProxyApiClient.defaultEdgeOkHttpClient(fallback)
-        assertEquals(3_500, edge.connectTimeoutMillis)
-        assertEquals(45_000, edge.readTimeoutMillis)
+        assertEquals(8_000, edge.connectTimeoutMillis)
+        assertEquals(12_000, edge.readTimeoutMillis)
         assertEquals(30_000, edge.writeTimeoutMillis)
         assertEquals(5, ProxyApiClient.DEFAULT_DOWNLOAD_CONCURRENCY)
+        assertTrue(ProxyApiClient.isTransientStatus(504, null))
 
         assertTrue(BuildConfig.TG2WA_PROXY_BASE_URL.isNotBlank())
         assertTrue(BuildConfig.TG2WA_CF_WORKER_URL.isNotBlank())

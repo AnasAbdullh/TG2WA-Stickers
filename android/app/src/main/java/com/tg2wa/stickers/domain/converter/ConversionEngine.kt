@@ -1,5 +1,7 @@
 package com.tg2wa.stickers.domain.converter
 
+import android.app.ActivityManager
+import android.content.Context
 import com.tg2wa.stickers.data.local.StickerEntity
 import com.tg2wa.stickers.data.local.StickerPackEntity
 import com.tg2wa.stickers.data.remote.DownloadedSticker
@@ -73,7 +75,7 @@ class ConversionEngine(
         injectExifMetadata: Boolean = false,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
-    ): ConversionOutput = withContext(Dispatchers.Default) {
+    ): ConversionOutput = withContext(Dispatchers.IO) {
         if (downloadedStickers.isEmpty()) {
             error("No convertible stickers found in this Telegram pack.")
         }
@@ -156,7 +158,7 @@ class ConversionEngine(
         injectExifMetadata: Boolean = false,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
-    ): ConversionOutput = withContext(Dispatchers.Default) {
+    ): ConversionOutput = withContext(Dispatchers.IO) {
         val stagingRoot = File(permanentStickersRoot, ".staging_${UUID.randomUUID()}").apply {
             mkdirs()
         }
@@ -303,7 +305,7 @@ class ConversionEngine(
         injectExifMetadata: Boolean = false,
         onConvertProgress: suspend (completed: Int, total: Int) -> Unit,
         onValidating: suspend () -> Unit
-    ): ConversionOutput = withContext(Dispatchers.Default) {
+    ): ConversionOutput = withContext(Dispatchers.IO) {
         if (localInputs.isEmpty()) {
             error("No convertible local media files selected.")
         }
@@ -596,12 +598,28 @@ class ConversionEngine(
 
     companion object {
         const val DEFAULT_PUBLISHER = "TG2WA Converter"
+        private const val LOW_RAM_THRESHOLD_BYTES = 3L * 1024L * 1024L * 1024L
 
-        fun defaultConversionConcurrency(): Int =
-            minOf(3, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
+        fun isLowMemoryDevice(context: Context): Boolean {
+            val am = runCatching {
+                context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            }.getOrNull() ?: return false
+            if (am.isLowRamDevice) return true
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            return memInfo.totalMem in 1L..LOW_RAM_THRESHOLD_BYTES
+        }
 
-        fun defaultStaticConcurrency(): Int =
-            minOf(6, maxOf(4, Runtime.getRuntime().availableProcessors()))
+        fun defaultConversionConcurrency(isLowRam: Boolean = false): Int =
+            if (isLowRam) 1 else minOf(3, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
+
+        fun defaultStaticConcurrency(isLowRam: Boolean = false): Int =
+            if (isLowRam) 2 else minOf(6, maxOf(4, Runtime.getRuntime().availableProcessors()))
+
+        fun defaultAnimatedConcurrency(
+            isLowRam: Boolean = false,
+            conversionConcurrency: Int = defaultConversionConcurrency(isLowRam)
+        ): Int = if (isLowRam) 1 else minOf(3, maxOf(2, conversionConcurrency))
 
         fun sanitizeEmojis(rawEmoji: String?): String {
             val cleaned = rawEmoji?.trim().orEmpty()

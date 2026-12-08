@@ -15,6 +15,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -50,6 +53,26 @@ data class SafDeleteOutcome(
     val deletedCount: Int,
     val failedCount: Int,
     val deletedUris: Set<Uri> = emptySet()
+)
+
+@Serializable
+internal data class CachedVaultEntry(
+    val id: String,
+    val displayName: String,
+    val cachedFileName: String,
+    val sourceUri: String? = null,
+    val isAnimated: Boolean,
+    val publisher: String? = null,
+    val packName: String? = null,
+    val packId: String? = null,
+    val sizeBytes: Long,
+    val lastModified: Long = 0L
+)
+
+@Serializable
+internal data class CachedVaultManifest(
+    val treeUri: String = "",
+    val entries: List<CachedVaultEntry> = emptyList()
 )
 
 object VaultStickerScanner {
@@ -147,11 +170,121 @@ object VaultStickerScanner {
         }
     }
 
+    private const val CACHE_MANIFEST_FILE = "vault_index.json"
+    private val cacheJson = Json { ignoreUnknownKeys = true }
+    private val inMemoryCacheLock = Any()
+    private var cachedTreeUri: String? = null
+    private var cachedItems: List<VaultStickerItem> = emptyList()
+
+    fun getInMemoryCachedItems(expectedTreeUri: String): List<VaultStickerItem> {
+        if (expectedTreeUri.isBlank()) return emptyList()
+        return synchronized(inMemoryCacheLock) {
+            if (cachedTreeUri == expectedTreeUri) cachedItems else emptyList()
+        }
+    }
+
+    fun putInMemoryCachedItems(treeUri: String, items: List<VaultStickerItem>) {
+        if (treeUri.isBlank()) return
+        synchronized(inMemoryCacheLock) {
+            cachedTreeUri = treeUri
+            cachedItems = items.toList()
+        }
+    }
+
+    fun clearInMemoryCache() {
+        synchronized(inMemoryCacheLock) {
+            cachedTreeUri = null
+            cachedItems = emptyList()
+        }
+    }
+
+    fun loadCachedItems(cacheDir: File, expectedTreeUri: String): List<VaultStickerItem> {
+        val manifestFile = File(cacheDir, CACHE_MANIFEST_FILE)
+        if (!manifestFile.exists() || !manifestFile.isFile) return emptyList()
+        val manifest = runCatching {
+            cacheJson.decodeFromString<CachedVaultManifest>(manifestFile.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return emptyList()
+        if (manifest.treeUri != expectedTreeUri) return emptyList()
+
+        return manifest.entries.mapNotNull { entry ->
+            val file = File(cacheDir, entry.cachedFileName)
+            if (!file.exists() || !file.isFile || file.length() <= 0L) return@mapNotNull null
+            VaultStickerItem(
+                id = entry.id,
+                displayName = entry.displayName,
+                cachedFile = file,
+                sourceUri = entry.sourceUri?.let { Uri.parse(it) },
+                isAnimated = entry.isAnimated,
+                publisher = entry.publisher,
+                packName = entry.packName,
+                packId = entry.packId,
+                sizeBytes = entry.sizeBytes,
+                lastModified = entry.lastModified
+            )
+        }.also { items ->
+            if (items.isNotEmpty()) {
+                putInMemoryCachedItems(expectedTreeUri, items)
+            }
+        }
+    }
+
+    fun saveCachedItems(cacheDir: File, treeUri: String, items: List<VaultStickerItem>) {
+        putInMemoryCachedItems(treeUri, items)
+        runCatching {
+            cacheDir.mkdirs()
+            val manifest = CachedVaultManifest(
+                treeUri = treeUri,
+                entries = items.map { item ->
+                    CachedVaultEntry(
+                        id = item.id,
+                        displayName = item.displayName,
+                        cachedFileName = item.cachedFile.name,
+                        sourceUri = item.sourceUri?.toString(),
+                        isAnimated = item.isAnimated,
+                        publisher = item.publisher,
+                        packName = item.packName,
+                        packId = item.packId,
+                        sizeBytes = item.sizeBytes,
+                        lastModified = item.lastModified
+                    )
+                }
+            )
+            val tmp = File(cacheDir, "$CACHE_MANIFEST_FILE.tmp")
+            val dest = File(cacheDir, CACHE_MANIFEST_FILE)
+            tmp.writeText(cacheJson.encodeToString(manifest), Charsets.UTF_8)
+            if (!tmp.renameTo(dest)) {
+                dest.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    fun hasItemsChanged(previous: List<VaultStickerItem>, updated: List<VaultStickerItem>): Boolean {
+        if (previous.size != updated.size) return true
+        val prevMap = previous.associateBy { it.id }
+        for (item in updated) {
+            val old = prevMap[item.id] ?: return true
+            if (old.displayName != item.displayName ||
+                old.isAnimated != item.isAnimated ||
+                old.publisher != item.publisher ||
+                old.packName != item.packName ||
+                old.packId != item.packId ||
+                old.sizeBytes != item.sizeBytes ||
+                old.lastModified != item.lastModified ||
+                old.cachedFile.absolutePath != item.cachedFile.absolutePath
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     suspend fun scanSafTree(
         context: Context,
         treeUri: Uri,
         cacheDir: File,
-        maxConcurrency: Int = 4
+        maxConcurrency: Int = 4,
+        existingItems: List<VaultStickerItem> = emptyList()
     ): Result<List<VaultStickerItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
@@ -164,7 +297,24 @@ object VaultStickerScanner {
                 .sortedBy { (it.name ?: "").lowercase() }
 
             val lastModifiedByDocId = queryTreeLastModifiedMap(context, treeUri)
-            scanDocumentFiles(context, entries, cacheDir, maxConcurrency, lastModifiedByDocId)
+            val scanned = scanDocumentFiles(
+                context = context,
+                docs = entries,
+                cacheDir = cacheDir,
+                maxConcurrency = maxConcurrency,
+                lastModifiedByDocId = lastModifiedByDocId,
+                existingById = existingItems.associateBy { it.id }
+            )
+            val keepNames = scanned.mapTo(HashSet()) { it.cachedFile.name }
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile &&
+                    file.name.endsWith(".webp", ignoreCase = true) &&
+                    file.name !in keepNames
+                ) {
+                    file.delete()
+                }
+            }
+            scanned
         }
     }
 
@@ -198,7 +348,8 @@ object VaultStickerScanner {
         docs: List<DocumentFile>,
         cacheDir: File,
         maxConcurrency: Int,
-        lastModifiedByDocId: Map<String, Long> = emptyMap()
+        lastModifiedByDocId: Map<String, Long> = emptyMap(),
+        existingById: Map<String, VaultStickerItem> = emptyMap()
     ): List<VaultStickerItem> {
         cacheDir.mkdirs()
         val gate = Semaphore(maxConcurrency.coerceIn(1, 6))
@@ -215,6 +366,16 @@ object VaultStickerScanner {
                 val lastMod = (docId?.let { lastModifiedByDocId[it] } ?: 0L)
                     .takeIf { it > 0L }
                     ?: doc.lastModified()
+                val existing = existingById[doc.uri.toString()]
+                if (existing != null &&
+                    existing.cachedFile.exists() &&
+                    existing.cachedFile.length() > 0L &&
+                    (lastMod == 0L || existing.lastModified == lastMod)
+                ) {
+                    return@mapNotNull async {
+                        if (existing.displayName == name) existing else existing.copy(displayName = name)
+                    }
+                }
                 async {
                     gate.withPermit {
                         coroutineContext.ensureActive()

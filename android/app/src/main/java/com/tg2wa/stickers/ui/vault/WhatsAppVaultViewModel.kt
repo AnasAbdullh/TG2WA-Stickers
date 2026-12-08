@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class VaultTypeFilter {
@@ -41,19 +42,19 @@ enum class VaultTypeFilter {
 
 data class VaultSelectionState(
     val isSelectionMode: Boolean = false,
-    val selectedIds: Set<String> = emptySet(),
+    val selectedIds: Set<String> = linkedSetOf(),
     val singleActionItemId: String? = null
 ) {
     fun enterSelectionMode(initialItemId: String? = null): VaultSelectionState = copy(
         isSelectionMode = true,
-        selectedIds = initialItemId?.let { setOf(it) } ?: emptySet(),
+        selectedIds = initialItemId?.let { linkedSetOf(it) } ?: linkedSetOf(),
         singleActionItemId = null
     )
 
     fun exitSelectionMode(): VaultSelectionState = VaultSelectionState()
 
     fun clearSelectionOnly(): VaultSelectionState = copy(
-        selectedIds = emptySet(),
+        selectedIds = linkedSetOf(),
         singleActionItemId = null
     )
 
@@ -66,6 +67,11 @@ data class VaultSelectionState(
     )
 }
 
+data class WhatsAppVaultUiState(
+    val items: List<VaultStickerItem> = emptyList(),
+    val isCacheLoaded: Boolean = false
+)
+
 class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TG2WAApplication
     private val proxySettings = app.container.proxySettings
@@ -75,10 +81,15 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
     private val vaultCacheDir: File
         get() = File(app.cacheDir, "vault_scan_cache").apply { mkdirs() }
 
-    private val _linkedTreeUri = MutableStateFlow(proxySettings.getWhatsappVaultTreeUri())
+    private val initialSavedTreeUri = proxySettings.getWhatsappVaultTreeUri()
+    private val initialUiState = resolveInitialUiState(initialSavedTreeUri)
+    private val initialSortedItems = VaultStickerScanner.sortItems(initialUiState.items, VaultSortOrder.NEWEST)
+
+    private val _linkedTreeUri = MutableStateFlow(initialSavedTreeUri)
     val linkedTreeUri: StateFlow<String> = _linkedTreeUri.asStateFlow()
 
-    private val _allItems = MutableStateFlow<List<VaultStickerItem>>(emptyList())
+    private val _allItems = MutableStateFlow(initialUiState.items)
+    private val _isCacheLoaded = MutableStateFlow(initialUiState.isCacheLoaded)
     private val _filter = MutableStateFlow(VaultTypeFilter.ALL)
     val filter: StateFlow<VaultTypeFilter> = _filter.asStateFlow()
 
@@ -96,7 +107,18 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
             VaultTypeFilter.STATIC -> items.filter { !it.isAnimated }
         }
         VaultStickerScanner.sortItems(filtered, sort)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, initialSortedItems)
+
+    val uiState: StateFlow<WhatsAppVaultUiState> = combine(
+        filteredItems,
+        _isCacheLoaded
+    ) { items, cacheLoaded ->
+        WhatsAppVaultUiState(items = items, isCacheLoaded = cacheLoaded)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        WhatsAppVaultUiState(items = initialSortedItems, isCacheLoaded = initialUiState.isCacheLoaded)
+    )
 
     val hasAnyItems: StateFlow<Boolean> = _allItems.map { it.isNotEmpty() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -106,23 +128,28 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val selectedIds: StateFlow<Set<String>> = _selectionState.map { it.selectedIds }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, linkedSetOf())
 
     val selectedItems: StateFlow<List<VaultStickerItem>> = combine(_allItems, _selectionState) { items, state ->
-        items.filter { it.id in state.selectedIds }
+        val byId = items.associateBy { it.id }
+        state.selectedIds.mapNotNull { byId[it] }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeActionItems: StateFlow<List<VaultStickerItem>> = combine(_allItems, _selectionState) { items, state ->
+        val byId = items.associateBy { it.id }
         val singleId = state.singleActionItemId
         if (singleId != null) {
-            items.filter { it.id == singleId }
+            listOfNotNull(byId[singleId])
         } else {
-            items.filter { it.id in state.selectedIds }
+            state.selectedIds.mapNotNull { byId[it] }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
     private val _isResigning = MutableStateFlow(false)
     val isResigning: StateFlow<Boolean> = _isResigning.asStateFlow()
@@ -148,9 +175,12 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
-        val savedUri = _linkedTreeUri.value
-        if (savedUri.isNotBlank()) {
-            scanTreeUri(Uri.parse(savedUri))
+        if (initialSavedTreeUri.isNotBlank()) {
+            if (initialUiState.items.isNotEmpty()) {
+                scanTreeUri(Uri.parse(initialSavedTreeUri), resetCache = false)
+            } else {
+                loadCacheThenRefresh(Uri.parse(initialSavedTreeUri))
+            }
         }
     }
 
@@ -164,42 +194,93 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
             }
         }
         val previous = proxySettings.getWhatsappVaultTreeUri()
-        if (previous.isNotBlank() && previous != uri.toString()) {
+        val isDifferentFolder = previous != uri.toString()
+        if (previous.isNotBlank() && isDifferentFolder) {
             runCatching {
                 app.contentResolver.releasePersistableUriPermission(Uri.parse(previous), flags)
             }
         }
         proxySettings.setWhatsappVaultTreeUri(uri.toString())
         _linkedTreeUri.value = uri.toString()
-        scanTreeUri(uri)
+        scanTreeUri(uri, resetCache = isDifferentFolder)
     }
 
     fun refreshLinkedFolder() {
         val raw = _linkedTreeUri.value
         if (raw.isNotBlank()) {
-            scanTreeUri(Uri.parse(raw))
+            scanTreeUri(Uri.parse(raw), resetCache = false)
         }
     }
 
-    private fun scanTreeUri(uri: Uri) {
-        if (_isScanning.value) return
+    private fun loadCacheThenRefresh(uri: Uri) {
         viewModelScope.launch {
-            _isScanning.value = true
-            _selectionState.value = VaultSelectionState()
+            val cached = withContext(Dispatchers.IO) {
+                VaultStickerScanner.loadCachedItems(vaultCacheDir, uri.toString())
+            }
+            if (cached.isNotEmpty() && _allItems.value.isEmpty()) {
+                _allItems.value = cached
+            }
+            _isCacheLoaded.value = true
+            scanTreeUri(uri, resetCache = false)
+        }
+    }
+
+    private fun scanTreeUri(uri: Uri, resetCache: Boolean = false) {
+        if (_isScanning.value || _isRefreshing.value) return
+        viewModelScope.launch {
+            if (resetCache) {
+                _allItems.value = emptyList()
+                _selectionState.value = VaultSelectionState()
+                VaultStickerScanner.clearInMemoryCache()
+                withContext(Dispatchers.IO) {
+                    vaultCacheDir.deleteRecursively()
+                }
+            }
+            val currentItems = _allItems.value
+            val hasCachedItems = currentItems.isNotEmpty()
+            if (hasCachedItems) {
+                _isRefreshing.value = true
+            } else {
+                _isScanning.value = true
+                _selectionState.value = VaultSelectionState()
+            }
             try {
-                vaultCacheDir.deleteRecursively()
-                val res = VaultStickerScanner.scanSafTree(app, uri, vaultCacheDir)
+                val res = VaultStickerScanner.scanSafTree(
+                    context = app,
+                    treeUri = uri,
+                    cacheDir = vaultCacheDir,
+                    existingItems = currentItems
+                )
                 res.fold(
                     onSuccess = { items ->
-                        _allItems.value = items
+                        withContext(Dispatchers.IO) {
+                            VaultStickerScanner.saveCachedItems(vaultCacheDir, uri.toString(), items)
+                        }
+                        if (VaultStickerScanner.hasItemsChanged(_allItems.value, items)) {
+                            _allItems.value = items
+                            val validIds = items.mapTo(HashSet()) { it.id }
+                            _selectionState.update { state ->
+                                val kept = LinkedHashSet<String>()
+                                state.selectedIds.filterTo(kept) { it in validIds }
+                                if (kept.size == state.selectedIds.size) {
+                                    state
+                                } else {
+                                    state.copy(selectedIds = kept)
+                                }
+                            }
+                        }
                     },
                     onFailure = {
-                        _allItems.value = emptyList()
+                        if (!hasCachedItems) {
+                            _allItems.value = emptyList()
+                        }
                         _feedbackMessage.value = app.getString(R.string.vault_saf_read_error)
                     }
                 )
             } finally {
+                _isCacheLoaded.value = true
                 _isScanning.value = false
+                _isRefreshing.value = false
             }
         }
     }
@@ -221,9 +302,11 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                 }
 
                 _selectionState.value = VaultSelectionState()
+                VaultStickerScanner.clearInMemoryCache()
                 vaultCacheDir.deleteRecursively()
                 val items = VaultStickerScanner.scanPickedUris(app, validUris, vaultCacheDir)
                 _allItems.value = items
+                _isCacheLoaded.value = true
                 if (items.isEmpty()) {
                     _feedbackMessage.value = app.getString(R.string.vault_empty_folder)
                 }
@@ -254,20 +337,23 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
         _selectionState.update { state ->
             val currentIds = state.selectedIds
             if (item.id in currentIds) {
+                val updated = LinkedHashSet(currentIds).apply { remove(item.id) }
                 state.copy(
                     isSelectionMode = true,
-                    selectedIds = currentIds - item.id,
+                    selectedIds = updated,
                     singleActionItemId = null
                 )
             } else {
-                val currentSelected = _allItems.value.filter { it.id in currentIds }
-                if (currentSelected.isNotEmpty() && currentSelected.first().isAnimated != item.isAnimated) {
+                val byId = _allItems.value.associateBy { it.id }
+                val firstSelected = currentIds.firstNotNullOfOrNull { byId[it] }
+                if (firstSelected != null && firstSelected.isAnimated != item.isAnimated) {
                     mixedTypeRejected = true
                     state
                 } else {
+                    val updated = LinkedHashSet(currentIds).apply { add(item.id) }
                     state.copy(
                         isSelectionMode = true,
-                        selectedIds = currentIds + item.id,
+                        selectedIds = updated,
                         singleActionItemId = null
                     )
                 }
@@ -300,7 +386,8 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
         val picked = activeActionItems.value
         val validation = StickerResignValidator.validateSelection(
             selectedIsAnimatedFlags = picked.map { it.isAnimated },
-            mode = ResignDestinationMode.NEW_PACK
+            mode = ResignDestinationMode.NEW_PACK,
+            allowUnderMinWithPadding = true
         )
         if (validation is ResignValidationResult.Invalid) {
             _feedbackMessage.value = validationErrorMessage(validation.reason)
@@ -500,5 +587,19 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
 
     fun clearFeedback() {
         _feedbackMessage.value = null
+    }
+
+    companion object {
+        internal fun resolveInitialUiState(savedTreeUri: String): WhatsAppVaultUiState {
+            if (savedTreeUri.isBlank()) {
+                return WhatsAppVaultUiState(items = emptyList(), isCacheLoaded = true)
+            }
+            val inMemory = VaultStickerScanner.getInMemoryCachedItems(savedTreeUri)
+            return if (inMemory.isNotEmpty()) {
+                WhatsAppVaultUiState(items = inMemory, isCacheLoaded = true)
+            } else {
+                WhatsAppVaultUiState(items = emptyList(), isCacheLoaded = false)
+            }
+        }
     }
 }

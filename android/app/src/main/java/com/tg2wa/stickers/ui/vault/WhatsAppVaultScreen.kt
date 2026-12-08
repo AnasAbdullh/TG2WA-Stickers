@@ -1,10 +1,12 @@
 package com.tg2wa.stickers.ui.vault
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -29,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +57,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -82,6 +86,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -93,7 +99,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.tg2wa.stickers.R
+import com.tg2wa.stickers.domain.export.AnimatedWebpFrameDecoder
+import com.tg2wa.stickers.domain.export.StickerOutlineColor
 import com.tg2wa.stickers.domain.export.StickerOutlineConfig
+import com.tg2wa.stickers.domain.export.StickerOutlinePreset
+import com.tg2wa.stickers.domain.export.StickerOutlineProcessor
 import com.tg2wa.stickers.domain.metadata.ResignDestinationMode
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackSplitter
@@ -107,6 +117,8 @@ import com.tg2wa.stickers.ui.home.OceanicCard
 import com.tg2wa.stickers.ui.theme.oceanicColors
 import com.tg2wa.stickers.ui.theme.oceanicSwitchColors
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,7 +131,8 @@ fun WhatsAppVaultScreen(
     val oceanic = MaterialTheme.oceanicColors
 
     val linkedTreeUri by viewModel.linkedTreeUri.collectAsStateWithLifecycle()
-    val filteredItems by viewModel.filteredItems.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val filteredItems = uiState.items
     val hasAnyItems by viewModel.hasAnyItems.collectAsStateWithLifecycle()
     val filter by viewModel.filter.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
@@ -128,6 +141,7 @@ fun WhatsAppVaultScreen(
     val selectedItems by viewModel.selectedItems.collectAsStateWithLifecycle()
     val activeActionItems by viewModel.activeActionItems.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val isResigning by viewModel.isResigning.collectAsStateWithLifecycle()
     val isExportingMedia by viewModel.isExportingMedia.collectAsStateWithLifecycle()
     val exportProgress by viewModel.exportProgress.collectAsStateWithLifecycle()
@@ -141,6 +155,15 @@ fun WhatsAppVaultScreen(
     var previewItem by remember { mutableStateOf<VaultStickerItem?>(null) }
     var folderMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    var lastScrolledSortOrder by remember { mutableStateOf(sortOrder) }
+
+    LaunchedEffect(sortOrder) {
+        if (sortOrder != lastScrolledSortOrder) {
+            lastScrolledSortOrder = sortOrder
+            gridState.scrollToItem(0)
+        }
+    }
 
     val isConsumerInstalled = remember(context) {
         WhitelistCheck.isPackageInstalled(context, WhitelistCheck.CONSUMER_WHATSAPP_PACKAGE_NAME)
@@ -408,7 +431,7 @@ fun WhatsAppVaultScreen(
                 .background(oceanic.background)
                 .padding(innerPadding)
         ) {
-            if (linkedTreeUri.isBlank() && !hasAnyItems && !isScanning) {
+            if (linkedTreeUri.isBlank() && uiState.isCacheLoaded && !hasAnyItems && !isScanning) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -536,8 +559,18 @@ fun WhatsAppVaultScreen(
                     }
                 }
 
+                if (isRefreshing && !isScanning) {
+                    LinearProgressIndicator(
+                        color = oceanic.cyan,
+                        trackColor = oceanic.border,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                    )
+                }
+
                 when {
-                    isScanning -> {
+                    !uiState.isCacheLoaded || isScanning -> {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
@@ -555,7 +588,7 @@ fun WhatsAppVaultScreen(
                             }
                         }
                     }
-                    filteredItems.isEmpty() -> {
+                    uiState.items.isEmpty() -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -576,6 +609,7 @@ fun WhatsAppVaultScreen(
                     else -> {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(3),
+                            state = gridState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(16.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1117,11 +1151,12 @@ private fun VaultResignBottomSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (selectedItems.size < PackSplitter.MIN_PACK_SIZE) {
+                if (selectedItems.size in 1 until PackSplitter.MIN_PACK_SIZE) {
+                    val fillerCount = PackSplitter.MIN_PACK_SIZE - selectedItems.size
                     Text(
-                        text = stringResource(R.string.vault_min_3_helper),
+                        text = stringResource(R.string.vault_auto_pad_hint, fillerCount),
                         style = MaterialTheme.typography.bodySmall,
-                        color = oceanic.error
+                        color = oceanic.cyan
                     )
                 } else if (selectedItems.size > PackSplitter.MAX_PACK_SIZE) {
                     val splitParts = PackSplitter.chunkList(
@@ -1201,24 +1236,83 @@ private fun VaultResignBottomSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val sampleFile = selectedItems.firstOrNull()?.cachedFile
+                    val sampleItem = selectedItems.firstOrNull()
+                    val sampleFile = sampleItem?.cachedFile
                     if (sampleFile != null) {
+                        val sampleCacheKey = sampleItem.sourceUri?.toString() ?: sampleFile.absolutePath
+                        val previewCache = remember(sampleCacheKey) {
+                            mutableMapOf<Pair<StickerOutlinePreset, StickerOutlineColor>, ImageBitmap>()
+                        }
+                        var livePreviewBitmap by remember(sampleCacheKey) {
+                            mutableStateOf<ImageBitmap?>(null)
+                        }
+
+                        LaunchedEffect(sampleCacheKey, outlineConfig) {
+                            if (!outlineConfig.isEnabled) {
+                                livePreviewBitmap = null
+                                return@LaunchedEffect
+                            }
+                            val key = outlineConfig.preset to outlineConfig.color
+                            val cached = previewCache[key]
+                            if (cached != null) {
+                                livePreviewBitmap = cached
+                                return@LaunchedEffect
+                            }
+                            val generated = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val decoded = AnimatedWebpFrameDecoder.decodeFirstFrame(sampleFile)
+                                        ?: BitmapFactory.decodeFile(sampleFile.absolutePath)
+                                        ?: return@runCatching null
+                                    val previewSize = 256
+                                    val scaledStroke = outlineConfig.preset.strokeWidthPx *
+                                        (previewSize.toFloat() / StickerOutlineProcessor.TARGET_SIZE)
+                                    val outlined = try {
+                                        StickerOutlineProcessor.applyStickerOutline(
+                                            source = decoded,
+                                            strokeWidthPx = scaledStroke,
+                                            strokeColor = outlineConfig.color.argb,
+                                            targetSize = previewSize
+                                        )
+                                    } finally {
+                                        decoded.recycle()
+                                    }
+                                    outlined.asImageBitmap()
+                                }.getOrNull()
+                            }
+                            if (generated != null) {
+                                previewCache[key] = generated
+                                livePreviewBitmap = generated
+                            }
+                        }
+
                         CheckerboardBackground(
                             modifier = Modifier
                                 .size(64.dp)
                                 .clip(RoundedCornerShape(12.dp))
                         ) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(sampleFile)
-                                    .size(192)
-                                    .build(),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(6.dp),
-                                contentScale = ContentScale.Fit
-                            )
+                            val activeBitmap = if (outlineConfig.isEnabled) livePreviewBitmap else null
+                            if (activeBitmap != null) {
+                                Image(
+                                    bitmap = activeBitmap,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(6.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(sampleFile)
+                                        .size(192)
+                                        .build(),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(6.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
                         }
                     }
                     Box(modifier = Modifier.weight(1f)) {
@@ -1260,7 +1354,7 @@ private fun VaultResignBottomSheet(
             }
 
             val canConfirm = if (mode == ResignDestinationMode.NEW_PACK) {
-                !isBusy && selectedItems.size >= PackSplitter.MIN_PACK_SIZE
+                !isBusy && selectedItems.isNotEmpty()
             } else {
                 !isBusy && compatibleExisting.any { it.identifier == selectedExistingId }
             }

@@ -408,8 +408,7 @@ private fun RemoteNoticeBannerCard(
     val lang = Locale.getDefault().language
     val title = notice.localizedTitle(lang)
     val body = notice.localizedBody(lang)
-    val hasAction = notice.actionUrl.startsWith("https://", ignoreCase = true) ||
-        notice.actionUrl.startsWith("http://", ignoreCase = true)
+    val hasAction = RemoteNotice.isAllowedNoticeActionUrl(notice.actionUrl)
 
     val (accentColor, iconVector) = when (notice.type.lowercase(Locale.ROOT)) {
         "warning" -> Color(0xFFF59E0B) to Icons.Default.WarningAmber

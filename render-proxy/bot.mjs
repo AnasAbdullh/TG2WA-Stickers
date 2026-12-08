@@ -25,6 +25,15 @@ const MAX_RATE_CACHE = 5000;
 const MAX_QUEUE_SIZE = 20;
 const MAX_LANG_CACHE = 5000;
 const AUTHOR_NAME = "TG2WA Stickers";
+const UPSTREAM_TIMEOUT_MS = 15 * 1000;
+const FILE_TRANSFER_TIMEOUT_MS = 30 * 1000;
+
+function fetchWithTimeout(fetchImpl, url, init = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
+  if (!init.signal && typeof AbortSignal?.timeout === "function") {
+    return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  }
+  return fetchImpl(url, init);
+}
 
 export function extractPackName(text) {
   if (typeof text !== "string") return null;
@@ -345,7 +354,8 @@ export async function registerTelegramWebhook(env = process.env, fetchImpl = glo
   }
 
   try {
-    const resp = await fetchImpl(
+    const resp = await fetchWithTimeout(
+      fetchImpl,
       `https://api.telegram.org/bot${botToken}/setWebhook`,
       {
         method: "POST",
@@ -454,7 +464,7 @@ export function createTelegramBot(
   async function tgCall(method, body) {
     const token = getBotToken();
     if (!token) throw new Error("BOT_TOKEN_MISSING");
-    const resp = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
+    const resp = await fetchWithTimeout(fetchImpl, `https://api.telegram.org/bot${token}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -489,7 +499,8 @@ export function createTelegramBot(
 
   async function downloadTelegramFile(fileId) {
     const token = getBotToken();
-    const metaResp = await fetchImpl(
+    const metaResp = await fetchWithTimeout(
+      fetchImpl,
       `https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`,
       { method: "GET" }
     );
@@ -499,9 +510,11 @@ export function createTelegramBot(
       throw new Error("FILE_META_FAILED");
     }
     const cleanPath = filePath.replace(/^\/+/, "");
-    const fileResp = await fetchImpl(
+    const fileResp = await fetchWithTimeout(
+      fetchImpl,
       `https://api.telegram.org/file/bot${token}/${cleanPath}`,
-      { method: "GET" }
+      { method: "GET" },
+      FILE_TRANSFER_TIMEOUT_MS
     );
     if (!fileResp.ok) {
       throw new Error(`FILE_DOWNLOAD_HTTP_${fileResp.status}`);
@@ -520,12 +533,14 @@ export function createTelegramBot(
       filename
     );
 
-    const resp = await fetchImpl(
+    const resp = await fetchWithTimeout(
+      fetchImpl,
       `https://api.telegram.org/bot${token}/sendDocument`,
       {
         method: "POST",
         body: form,
-      }
+      },
+      FILE_TRANSFER_TIMEOUT_MS
     );
     const json = await resp.json().catch(() => null);
     if (!resp.ok || !json?.ok) {
@@ -553,12 +568,14 @@ export function createTelegramBot(
     });
     form.append("media", JSON.stringify(media));
 
-    const resp = await fetchImpl(
+    const resp = await fetchWithTimeout(
+      fetchImpl,
       `https://api.telegram.org/bot${token}/sendMediaGroup`,
       {
         method: "POST",
         body: form,
-      }
+      },
+      FILE_TRANSFER_TIMEOUT_MS
     );
     const json = await resp.json().catch(() => null);
     if (!resp.ok || !json?.ok) {
@@ -575,7 +592,8 @@ export function createTelegramBot(
       await safeEditMessage(chatId, statusMessageId, msg.fetching);
 
       const token = getBotToken();
-      const setResp = await fetchImpl(
+      const setResp = await fetchWithTimeout(
+        fetchImpl,
         `https://api.telegram.org/bot${token}/getStickerSet?name=${encodeURIComponent(packName)}`,
         { method: "GET" }
       );

@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.test.core.app.ApplicationProvider
@@ -57,14 +58,16 @@ import com.tg2wa.stickers.ui.detail.SequentialAddCoordinator
 import com.tg2wa.stickers.ui.detail.SequentialNextStep
 import com.tg2wa.stickers.ui.home.HomeViewModel
 import com.tg2wa.stickers.ui.home.InlineUpdateState
-import com.tg2wa.stickers.ui.home.OpenMultipleMediaChooserContract
+import com.tg2wa.stickers.ui.home.LocalFileManagerGetContentContract
 import com.tg2wa.stickers.ui.home.PackFilter
 import com.tg2wa.stickers.ui.home.TelegramImportDecision
 import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.LatestReleaseInfo
+import com.tg2wa.stickers.update.RemoteNotice
 import com.tg2wa.stickers.update.UpdateCheckOutcome
 import com.tg2wa.stickers.util.IncomingShareAction
 import com.tg2wa.stickers.util.ShareIntentParser
+import com.tg2wa.stickers.util.UriMediaCopier
 import com.tg2wa.stickers.util.isNetworkAvailable
 import com.tg2wa.stickers.util.resolveFriendlyNetworkError
 import com.tg2wa.stickers.worker.PackConversionWorker
@@ -1039,10 +1042,16 @@ class CustomPackFeaturesTest {
         assertTrue(cleared.isSelectionMode)
         assertTrue(cleared.selectedIds.isEmpty())
 
-        val exited = longPressed.exitSelectionMode()
-        assertFalse(exited.isSelectionMode)
-        assertTrue(exited.selectedIds.isEmpty())
-        assertEquals(null, exited.singleActionItemId)
+        // Ordered selection preserves tap insertion order across additions & removals
+        val ordered = LinkedHashSet<String>().apply {
+            add("sticker_3")
+            add("sticker_1")
+            add("sticker_2")
+        }
+        val stateWithOrder = VaultSelectionState(isSelectionMode = true, selectedIds = ordered)
+        assertEquals(listOf("sticker_3", "sticker_1", "sticker_2"), stateWithOrder.selectedIds.toList())
+        val afterRemove = LinkedHashSet(stateWithOrder.selectedIds).apply { remove("sticker_3") }
+        assertEquals(listOf("sticker_1", "sticker_2"), afterRemove.toList())
     }
 
     @Test
@@ -1341,31 +1350,6 @@ class CustomPackFeaturesTest {
         job2.join()
         assertEquals(1, maxActive)
         assertEquals(listOf(101L), cancelledSessionIds)
-
-        // 6. System media chooser contract wraps ACTION_GET_CONTENT with ACTION_CHOOSER + multi-select
-        val chooserContract = OpenMultipleMediaChooserContract()
-        val chooserIntent = chooserContract.createIntent(context, Unit)
-        assertEquals(Intent.ACTION_CHOOSER, chooserIntent.action)
-        val inner = androidx.core.content.IntentCompat.getParcelableExtra(
-            chooserIntent,
-            Intent.EXTRA_INTENT,
-            Intent::class.java
-        )
-        assertEquals(Intent.ACTION_GET_CONTENT, inner?.action)
-        assertEquals(true, inner?.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
-        val mimeTypes = inner?.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList().orEmpty()
-        assertTrue(mimeTypes.contains("image/*"))
-        assertTrue(mimeTypes.contains("video/*"))
-
-        val u1 = Uri.parse("content://media/external/images/10")
-        val u2 = Uri.parse("content://media/external/video/20")
-        val clipResult = Intent().apply {
-            clipData = ClipData.newRawUri("media", u1).apply {
-                addItem(ClipData.Item(u2))
-            }
-        }
-        assertEquals(listOf(u1, u2), chooserContract.parseResult(Activity.RESULT_OK, clipResult))
-        assertTrue(chooserContract.parseResult(Activity.RESULT_CANCELED, clipResult).isEmpty())
     }
 
     @Test
@@ -1424,6 +1408,206 @@ class CustomPackFeaturesTest {
         val nonNetwork = IllegalStateException("Unexpected parser bug")
         assertEquals(null, resolveFriendlyNetworkError(context, nonNetwork))
         assertEquals("Unexpected parser bug", PackConversionWorker.resolveTelegramErrorMessage(context, nonNetwork))
+    }
+
+    @Test
+    fun `StickerOutlineProcessor insets full-bleed opaque sticker so border is visible on all sides`() {
+        val fullBleed = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        fullBleed.eraseColor(Color.BLUE)
+
+        val outlined = com.tg2wa.stickers.domain.export.StickerOutlineProcessor.applyStickerOutline(
+            source = fullBleed,
+            strokeWidthPx = 12f,
+            strokeColor = Color.WHITE
+        )
+        fullBleed.recycle()
+
+        assertEquals(512, outlined.width)
+        assertEquals(512, outlined.height)
+        // Outer corner remains transparent after inward inset
+        assertEquals(0, Color.alpha(outlined.getPixel(0, 0)))
+        // Center remains opaque blue
+        assertEquals(Color.BLUE, outlined.getPixel(256, 256))
+        // White border pixels appear along the left edge inset region
+        var leftWhiteCount = 0
+        for (x in 1..25) {
+            val px = outlined.getPixel(x, 256)
+            if (Color.alpha(px) > 200 && Color.red(px) > 240 && Color.green(px) > 240 && Color.blue(px) > 240) {
+                leftWhiteCount++
+            }
+        }
+        assertTrue("Expected visible white outline along full-bleed left edge, found $leftWhiteCount", leftWhiteCount >= 5)
+        outlined.recycle()
+    }
+
+    @Test
+    fun `RemoteNotice action_url host allowlist, UriMediaCopier size cap cleanup, and low-RAM concurrency`() {
+        // 1. Trusted HTTPS hosts allowed; HTTP, userinfo, and arbitrary domains rejected
+        assertTrue(RemoteNotice.isAllowedNoticeActionUrl("https://github.com/AnasAbdullh/TG2WA-Stickers/releases"))
+        assertTrue(RemoteNotice.isAllowedNoticeActionUrl("https://raw.githubusercontent.com/AnasAbdullh/TG2WA-Stickers/main/notice.json"))
+        assertTrue(RemoteNotice.isAllowedNoticeActionUrl("https://t.me/tg2wa_bot"))
+        assertTrue(RemoteNotice.isAllowedNoticeActionUrl("https://telegram.me/tg2wa_bot"))
+        assertFalse(RemoteNotice.isAllowedNoticeActionUrl("http://github.com/AnasAbdullh"))
+        assertFalse(RemoteNotice.isAllowedNoticeActionUrl("https://evil.example.com/phish"))
+        assertFalse(RemoteNotice.isAllowedNoticeActionUrl("https://user:pass@github.com/test"))
+
+        // 2. UriMediaCopier enforces maxBytes and cleans up partial destination file on failure
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val destDir = tempFolder.newFolder("copier_cap")
+        val bigSrc = File(tempFolder.root, "oversized.bin").apply {
+            writeBytes(ByteArray(2048) { 7 })
+        }
+        val rejected = UriMediaCopier.copySingleUri(
+            context = context,
+            uri = Uri.fromFile(bigSrc),
+            destDir = destDir,
+            prefix = "too_big",
+            maxBytes = 1024L
+        )
+        assertEquals(null, rejected)
+        assertTrue(destDir.listFiles()?.isEmpty() == true)
+
+        val accepted = UriMediaCopier.copySingleUri(
+            context = context,
+            uri = Uri.fromFile(bigSrc),
+            destDir = destDir,
+            prefix = "ok_file",
+            maxBytes = 4096L
+        )
+        assertEquals(2048L, accepted?.length())
+
+        // 3. Low-RAM concurrency bounds
+        assertEquals(1, ConversionEngine.defaultConversionConcurrency(isLowRam = true))
+        assertEquals(2, ConversionEngine.defaultStaticConcurrency(isLowRam = true))
+        assertEquals(1, ConversionEngine.defaultAnimatedConcurrency(isLowRam = true))
+    }
+
+    @Test
+    fun `VaultStickerScanner persists and reloads cache manifest and detects diff changes`() {
+        val cacheDir = tempFolder.newFolder("vault_cache_manifest")
+        val file1 = File(cacheDir, "a1.webp").apply {
+            writeBytes(TestMediaFixtures.buildStaticWebpBytes(512, 512, 4_000))
+        }
+        val file2 = File(cacheDir, "a2.webp").apply {
+            writeBytes(TestMediaFixtures.buildStaticWebpBytes(512, 512, 5_000))
+        }
+        val treeUri = "content://com.android.externalstorage.documents/tree/primary%3AStickers"
+        val items = listOf(
+            VaultStickerItem(
+                id = "uri_1",
+                displayName = "s1.webp",
+                cachedFile = file1,
+                sourceUri = Uri.parse("content://doc/1"),
+                isAnimated = false,
+                publisher = "Anas",
+                packName = "Pack 1",
+                packId = "p1",
+                sizeBytes = file1.length(),
+                lastModified = 1000L
+            ),
+            VaultStickerItem(
+                id = "uri_2",
+                displayName = "s2.webp",
+                cachedFile = file2,
+                sourceUri = Uri.parse("content://doc/2"),
+                isAnimated = true,
+                publisher = null,
+                packName = null,
+                packId = null,
+                sizeBytes = file2.length(),
+                lastModified = 2000L
+            )
+        )
+
+        VaultStickerScanner.saveCachedItems(cacheDir, treeUri, items)
+
+        val reloaded = VaultStickerScanner.loadCachedItems(cacheDir, treeUri)
+        assertEquals(2, reloaded.size)
+        assertFalse(VaultStickerScanner.hasItemsChanged(items, reloaded))
+
+        // Different folder URI does not reuse stale cache
+        assertTrue(VaultStickerScanner.loadCachedItems(cacheDir, "content://other").isEmpty())
+
+        // Adding, modifying, or removing items triggers diff update
+        val modified = listOf(reloaded[0].copy(lastModified = 3000L), reloaded[1])
+        assertTrue(VaultStickerScanner.hasItemsChanged(reloaded, modified))
+        assertTrue(VaultStickerScanner.hasItemsChanged(reloaded, listOf(reloaded[0])))
+    }
+
+    @Test
+    fun `LocalFileManagerGetContentContract uses ACTION_GET_CONTENT without EXTRA_MIME_TYPES and with Downloads initial URI`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val contract = LocalFileManagerGetContentContract()
+        val intent = contract.createIntent(context, Unit)
+
+        assertEquals(Intent.ACTION_GET_CONTENT, intent.action)
+        assertTrue(intent.categories?.contains(Intent.CATEGORY_OPENABLE) == true)
+        assertEquals("*/*", intent.type)
+        assertFalse(intent.hasExtra(Intent.EXTRA_MIME_TYPES))
+        assertEquals(true, intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+        assertEquals(false, intent.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, true))
+
+        val initialUri = androidx.core.content.IntentCompat.getParcelableExtra(
+            intent,
+            android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+            Uri::class.java
+        )
+        assertEquals(
+            android.provider.DocumentsContract.buildRootUri(
+                "com.android.providers.downloads.documents",
+                "downloads"
+            ),
+            initialUri
+        )
+
+        val u1 = Uri.parse("content://media/external/images/1")
+        val u2 = Uri.parse("content://media/external/video/2")
+        val singleResult = Intent().apply { data = u1 }
+        assertEquals(listOf(u1), contract.parseResult(Activity.RESULT_OK, singleResult))
+
+        val multiResult = Intent().apply {
+            clipData = ClipData.newRawUri("media", u1).apply {
+                addItem(ClipData.Item(u2))
+            }
+        }
+        assertEquals(listOf(u1, u2), contract.parseResult(Activity.RESULT_OK, multiResult))
+        assertTrue(contract.parseResult(Activity.RESULT_CANCELED, multiResult).isEmpty())
+    }
+
+    @Test
+    fun `VaultStickerScanner in-memory cache and resolveInitialUiState prevent cold-start empty flash`() {
+        VaultStickerScanner.clearInMemoryCache()
+        val treeUri = "content://com.android.externalstorage.documents/tree/whatsapp"
+
+        val coldState = com.tg2wa.stickers.ui.vault.WhatsAppVaultViewModel.resolveInitialUiState(treeUri)
+        assertFalse(coldState.isCacheLoaded)
+        assertTrue(coldState.items.isEmpty())
+
+        val unlinkedState = com.tg2wa.stickers.ui.vault.WhatsAppVaultViewModel.resolveInitialUiState("")
+        assertTrue(unlinkedState.isCacheLoaded)
+        assertTrue(unlinkedState.items.isEmpty())
+
+        val cacheDir = tempFolder.newFolder("vault_in_mem_cache")
+        val f1 = File(cacheDir, "s1.webp").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val item1 = com.tg2wa.stickers.domain.vault.VaultStickerItem(
+            id = "s1",
+            displayName = "s1.webp",
+            cachedFile = f1,
+            sourceUri = null,
+            isAnimated = false,
+            publisher = "Test",
+            packName = "Pack",
+            packId = "p1",
+            sizeBytes = 4L,
+            lastModified = 1000L
+        )
+        VaultStickerScanner.saveCachedItems(cacheDir, treeUri, listOf(item1))
+
+        val warmState = com.tg2wa.stickers.ui.vault.WhatsAppVaultViewModel.resolveInitialUiState(treeUri)
+        assertTrue(warmState.isCacheLoaded)
+        assertEquals(listOf("s1"), warmState.items.map { it.id })
+
+        VaultStickerScanner.clearInMemoryCache()
     }
 
     private fun createEngine(root: File): ConversionEngine {

@@ -18,12 +18,17 @@ const MAX_PACK_CACHE_ENTRIES = 200;
 const PACK_RATE_WINDOW_MS = 60 * 1000;
 const PACK_RATE_MAX_REQUESTS = 30;
 const FILE_RATE_WINDOW_MS = 60 * 1000;
-const FILE_RATE_MAX_REQUESTS = 180;
+const FILE_RATE_MAX_REQUESTS = 600;
 const REPORT_RATE_WINDOW_MS = 60 * 60 * 1000;
 const REPORT_RATE_MAX_REQUESTS = 5;
 const MAX_REPORT_BODY_BYTES = 32 * 1024;
 const UPSTREAM_TIMEOUT_MS = 15 * 1000;
 const FILE_DOWNLOAD_TIMEOUT_MS = 25 * 1000;
+
+function isTimeoutError(err) {
+  const name = err?.name;
+  return name === "TimeoutError" || name === "AbortError";
+}
 
 function fetchWithTimeout(fetchImpl, url, init = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   if (!init.signal && typeof AbortSignal?.timeout === "function") {
@@ -528,6 +533,18 @@ function readJsonBody(req, maxBytes) {
 }
 
 export function getClientIp(req) {
+  const rawTrueClientIp = req.headers["true-client-ip"];
+  const trueClientIp = Array.isArray(rawTrueClientIp) ? rawTrueClientIp[0] : rawTrueClientIp;
+  if (typeof trueClientIp === "string" && trueClientIp.trim()) {
+    return trueClientIp.trim();
+  }
+
+  const rawCfIp = req.headers["cf-connecting-ip"];
+  const cfIp = Array.isArray(rawCfIp) ? rawCfIp[0] : rawCfIp;
+  if (typeof cfIp === "string" && cfIp.trim()) {
+    return cfIp.trim();
+  }
+
   const rawXff = req.headers["x-forwarded-for"];
   const xffStr = Array.isArray(rawXff) ? rawXff[rawXff.length - 1] : rawXff;
   if (typeof xffStr === "string" && xffStr.trim()) {
@@ -694,16 +711,16 @@ export function createRequestHandler(
         }
         const configuredSecret =
           typeof env.WEBHOOK_SECRET === "string" ? env.WEBHOOK_SECRET.trim() : "";
-        if (!configuredSecret && !warnedUnsetWebhookSecret) {
-          warnedUnsetWebhookSecret = true;
-          console.warn(
-            "[TG2WA Proxy] WARNING: WEBHOOK_SECRET is unset; /api/telegram-webhook requests are unauthenticated."
-          );
+        if (!configuredSecret) {
+          if (!warnedUnsetWebhookSecret) {
+            warnedUnsetWebhookSecret = true;
+            console.warn(
+              "[TG2WA Proxy] WEBHOOK_SECRET is unset; rejecting /api/telegram-webhook requests (503)."
+            );
+          }
+          return sendJson(res, 503, { error: "WEBHOOK_SECRET_NOT_CONFIGURED" });
         }
-        if (
-          configuredSecret &&
-          req.headers["x-telegram-bot-api-secret-token"] !== configuredSecret
-        ) {
+        if (req.headers["x-telegram-bot-api-secret-token"] !== configuredSecret) {
           return sendJson(res, 401, { error: "UNAUTHORIZED" });
         }
         const botToken =
@@ -799,11 +816,19 @@ export function createRequestHandler(
         sanitizeLogText(err?.message || err)
       );
       if (!res.headersSent) {
-        sendJson(res, 500, {
-          ok: false,
-          code: "INTERNAL_ERROR",
-          error: "INTERNAL_ERROR",
-        });
+        if (isTimeoutError(err)) {
+          sendJson(res, 504, {
+            ok: false,
+            code: "UPSTREAM_TIMEOUT",
+            error: "UPSTREAM_TIMEOUT",
+          });
+        } else {
+          sendJson(res, 500, {
+            ok: false,
+            code: "INTERNAL_ERROR",
+            error: "INTERNAL_ERROR",
+          });
+        }
       } else if (!res.destroyed) {
         res.destroy();
       }

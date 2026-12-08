@@ -234,7 +234,7 @@ class StickerPackRepository(
         downloaded: DownloadedSticker,
         targetAnimated: Boolean,
         outputFile: File
-    ): Result<File> = withContext(Dispatchers.Default) {
+    ): Result<File> = withContext(Dispatchers.IO) {
         when {
             !downloaded.format.isAnimated && targetAnimated ->
                 effectiveStaticWebpConverter.convertToSingleFrameAnimatedWebp(downloaded.file, outputFile)
@@ -253,12 +253,14 @@ class StickerPackRepository(
         publisher: String,
         inputs: List<ReSignStickerInput>,
         outlineConfig: StickerOutlineConfig = StickerOutlineConfig(),
+        allowUnderMinWithPadding: Boolean = true,
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<List<StickerPackEntity>> = withContext(Dispatchers.IO) {
         runCatching {
             val validation = StickerResignValidator.validateSelection(
                 selectedIsAnimatedFlags = inputs.map { it.isAnimated },
-                mode = ResignDestinationMode.NEW_PACK
+                mode = ResignDestinationMode.NEW_PACK,
+                allowUnderMinWithPadding = allowUnderMinWithPadding
             )
             if (validation is ResignValidationResult.Invalid) {
                 error("Invalid sticker selection for new pack: ${validation.reason}")
@@ -271,21 +273,39 @@ class StickerPackRepository(
                 .take(PackSplitter.MAX_IDENTIFIER_LENGTH)
             val sourceKey = "vault_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
 
-            val splitResult = StickerResignValidator.splitForNewPacks(
-                baseIdentifier = sourceKey,
-                packTitle = cleanTitle,
-                items = inputs.map { SplitCandidate(isAnimated = it.isAnimated, payload = it) }
-            )
-            if (splitResult.chunks.isEmpty()) {
-                error("WhatsApp requires at least 3 stickers per pack.")
-            }
-
             val stagingRoot = File(permanentStickersDir, ".staging_vault_${UUID.randomUUID()}").apply { mkdirs() }
             val movedDirs = mutableListOf<File>()
             try {
+                val effectiveInputs = if (allowUnderMinWithPadding && inputs.size in 1 until PackSplitter.MIN_PACK_SIZE) {
+                    val isAnimatedPack = inputs.first().isAnimated
+                    val missing = PackSplitter.MIN_PACK_SIZE - inputs.size
+                    val placeholder = createTransparentPlaceholderWebp(
+                        stagingDir = stagingRoot,
+                        isAnimated = isAnimatedPack
+                    )
+                    inputs + List(missing) {
+                        ReSignStickerInput(
+                            file = placeholder,
+                            isAnimated = isAnimatedPack,
+                            emoji = inputs.first().emoji
+                        )
+                    }
+                } else {
+                    inputs
+                }
+
+                val splitResult = StickerResignValidator.splitForNewPacks(
+                    baseIdentifier = sourceKey,
+                    packTitle = cleanTitle,
+                    items = effectiveInputs.map { SplitCandidate(isAnimated = it.isAnimated, payload = it) }
+                )
+                if (splitResult.chunks.isEmpty()) {
+                    error("WhatsApp requires at least 3 stickers per pack.")
+                }
+
                 val bundles = mutableListOf<Pair<StickerPackEntity, List<StickerEntity>>>()
                 val stagedPairs = mutableListOf<Pair<File, File>>()
-                val totalCount = inputs.size
+                val totalCount = effectiveInputs.size
                 var processed = 0
                 val totalChunks = splitResult.chunks.size
                 var primaryTraySource: File? = null
@@ -371,6 +391,39 @@ class StickerPackRepository(
             } finally {
                 stagingRoot.deleteRecursively()
             }
+        }
+    }
+
+    private suspend fun createTransparentPlaceholderWebp(
+        stagingDir: File,
+        isAnimated: Boolean
+    ): File {
+        val dim = WhatsAppValidationSpec.STICKER_DIMENSION
+        val pngFile = File(stagingDir, "placeholder_src_${UUID.randomUUID()}.png")
+        val bmp = android.graphics.Bitmap.createBitmap(dim, dim, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+            pngFile.outputStream().use { out ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } finally {
+            bmp.recycle()
+        }
+
+        val outWebp = File(stagingDir, "placeholder_${if (isAnimated) "anim" else "static"}.webp")
+        return try {
+            if (isAnimated) {
+                effectiveStaticWebpConverter.convertToSingleFrameAnimatedWebp(pngFile, outWebp).getOrThrow()
+            } else {
+                effectiveStaticWebpConverter.convert(
+                    inputFile = pngFile,
+                    outputFile = outWebp,
+                    maxOutputBytes = WhatsAppValidationSpec.STATIC_SAFETY_MAX_BYTES,
+                    allowPassthrough = false
+                ).getOrThrow()
+            }
+        } finally {
+            pngFile.delete()
         }
     }
 

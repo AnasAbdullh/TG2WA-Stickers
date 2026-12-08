@@ -4,9 +4,12 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
+import kotlinx.coroutines.CancellationException
 import java.io.File
 
 object UriMediaCopier {
+
+    const val MAX_LOCAL_FILE_BYTES = 50L * 1024L * 1024L
 
     fun copyUrisToDirectory(
         context: Context,
@@ -33,7 +36,8 @@ object UriMediaCopier {
         context: Context,
         uri: Uri,
         destDir: File,
-        prefix: String = "media"
+        prefix: String = "media",
+        maxBytes: Long = MAX_LOCAL_FILE_BYTES
     ): File? {
         destDir.mkdirs()
         val resolver = context.contentResolver
@@ -41,14 +45,36 @@ object UriMediaCopier {
         val outName = if (ext.isNotEmpty()) "$prefix.$ext" else prefix
         val destFile = File(destDir, outName)
 
-        return runCatching {
-            resolver.openInputStream(uri)?.use { input ->
+        return try {
+            val inputStream = resolver.openInputStream(uri) ?: return null
+            inputStream.use { input ->
                 destFile.outputStream().use { output ->
-                    input.copyTo(output)
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var totalCopied = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        totalCopied += read
+                        if (totalCopied > maxBytes) {
+                            throw IllegalStateException("File exceeds maximum allowed size ($maxBytes bytes)")
+                        }
+                        output.write(buffer, 0, read)
+                    }
                 }
-            } ?: return null
-            destFile.takeIf { it.exists() && it.length() > 0L }
-        }.getOrNull()
+            }
+            if (destFile.exists() && destFile.length() > 0L) {
+                destFile
+            } else {
+                destFile.delete()
+                null
+            }
+        } catch (ce: CancellationException) {
+            destFile.delete()
+            throw ce
+        } catch (_: Throwable) {
+            destFile.delete()
+            null
+        }
     }
 
     private fun resolveExtension(context: Context, uri: Uri): String {

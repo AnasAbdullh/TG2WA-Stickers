@@ -64,7 +64,16 @@ object StickerOutlineProcessor {
             return copy
         }
 
-        val pad = if (safeStroke > 0f) ceil(safeStroke).toInt() + 2 else 0
+        val hasOpaqueEdges = safeStroke > 0f && hasOpaqueEdgePixels(argbSource)
+        val pad = if (safeStroke > 0f) {
+            if (hasOpaqueEdges) {
+                ceil(safeStroke * 1.15f).toInt() + 4
+            } else {
+                ceil(safeStroke).toInt() + 2
+            }
+        } else {
+            0
+        }
         val availableSize = (targetSize - pad * 2).coerceAtLeast(targetSize / 2)
 
         val paddedSource = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
@@ -184,6 +193,25 @@ object StickerOutlineProcessor {
                 ) {
                     return true
                 }
+            }
+        }
+        return false
+    }
+
+    private fun hasOpaqueEdgePixels(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return false
+        val stepX = (w / 32).coerceAtLeast(1)
+        val stepY = (h / 32).coerceAtLeast(1)
+        for (x in 0 until w step stepX) {
+            if (Color.alpha(bmp.getPixel(x, 0)) > 0 || Color.alpha(bmp.getPixel(x, h - 1)) > 0) {
+                return true
+            }
+        }
+        for (y in 0 until h step stepY) {
+            if (Color.alpha(bmp.getPixel(0, y)) > 0 || Color.alpha(bmp.getPixel(w - 1, y)) > 0) {
+                return true
             }
         }
         return false

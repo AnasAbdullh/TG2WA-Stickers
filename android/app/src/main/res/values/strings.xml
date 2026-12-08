@@ -351,4 +351,9 @@
     <string name="local_media_limit_reached">Selected the first %1$d files (maximum per import).</string>
     <string name="active_imports_count">Active imports (%1$d)</string>
     <string name="error_no_internet">No internet connection. Please check your Wi-Fi or mobile data and try again.</string>
+    <string name="vault_auto_pad_hint">WhatsApp requires 3 stickers minimum — %1$d transparent filler sticker(s) will be added automatically.</string>
+    <string name="picker_gallery_title">Gallery / Photos</string>
+    <string name="picker_gallery_subtitle">Pick photos, GIFs, and videos directly from your gallery</string>
+    <string name="picker_files_title">File Manager</string>
+    <string name="picker_files_subtitle">Browse folders and files on your device</string>
 </resources>

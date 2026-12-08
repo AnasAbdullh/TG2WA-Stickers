@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️%20Download%20Latest%20APK-v1.3.0-25D366?style=for-the-badge" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/⬇️%20Download%20Latest%20APK-v1.4.0-25D366?style=for-the-badge" alt="Download Latest APK" />
   </a>
 </p>
 
@@ -50,8 +50,8 @@
 
 1. Go to [**Releases**](https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest).
 2. Download the APK matching your device architecture:
-   - **`TG2WA-Stickers-v1.3.0-arm64-v8a.apk`** (64-bit, recommended for modern Android devices)
-   - **`TG2WA-Stickers-v1.3.0-armeabi-v7a.apk`** (32-bit, for older ARM devices)
+   - **`app-arm64-v8a-release.apk`** (64-bit, recommended for modern Android devices — v1.4.0)
+   - **`app-armeabi-v7a-release.apk`** (32-bit, for older ARM devices — v1.4.0)
 3. Install the APK, paste any `https://t.me/addstickers/...` or `https://t.me/addemoji/...` link, or import images/videos directly from Gallery.
 
 ---

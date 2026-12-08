@@ -499,7 +499,28 @@ test("POST /api/report-error validates input, forwards escaped Telegram HTML, an
   );
 });
 
-test("getClientIp ignores spoofed leftmost X-Forwarded-For entries", () => {
+test("getClientIp prefers true-client-ip / cf-connecting-ip and ignores spoofed leftmost X-Forwarded-For", () => {
+  assert.equal(
+    getClientIp({
+      headers: {
+        "true-client-ip": "198.51.100.77",
+        "cf-connecting-ip": "198.51.100.88",
+        "x-forwarded-for": "9.9.9.9, 1.2.3.4",
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+    }),
+    "198.51.100.77"
+  );
+  assert.equal(
+    getClientIp({
+      headers: {
+        "cf-connecting-ip": "198.51.100.88",
+        "x-forwarded-for": "9.9.9.9, 1.2.3.4",
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+    }),
+    "198.51.100.88"
+  );
   assert.equal(
     getClientIp({
       headers: { "x-forwarded-for": "9.9.9.9, 1.2.3.4" },
@@ -629,8 +650,8 @@ test("/api/pack and /api/file enforce per-IP rate limits despite spoofed XFF pre
       });
       assert.equal(otherPack.status, 200);
 
-      // 180 /api/file requests succeed from a client IP; 181st is rate limited
-      for (let i = 0; i < 180; i += 1) {
+      // 600 /api/file requests succeed from a client IP; 601st is rate limited
+      for (let i = 0; i < 600; i += 1) {
         const res = await fetch(`${baseUrl}/api/file?file_id=CAACAgQAAxkBAAIB`, {
           headers: { "X-Forwarded-For": `203.0.113.${i % 200}, 10.20.30.50` },
         });
@@ -701,5 +722,30 @@ test("/api/file uses stream.pipeline and cancels upstream stream on client abort
       ),
     ]);
     assert.equal(upstreamCancelled, true);
+  });
+});
+
+test("returns 504 UPSTREAM_TIMEOUT when upstream Telegram request times out", async () => {
+  const timeoutFetch = async (url) => {
+    if (String(url).includes("PackTimeout")) {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  };
+
+  await withServer({ TELEGRAM_BOT_TOKEN: "secret" }, timeoutFetch, async (baseUrl) => {
+    const packRes = await fetch(`${baseUrl}/api/pack?name=PackTimeout`);
+    assert.equal(packRes.status, 504);
+    const packJson = await packRes.json();
+    assert.equal(packJson.ok, false);
+    assert.equal(packJson.code, "UPSTREAM_TIMEOUT");
+
+    const fileRes = await fetch(`${baseUrl}/api/file?file_id=CAACAgQAAxkBAAIB`);
+    assert.equal(fileRes.status, 504);
+    const fileJson = await fileRes.json();
+    assert.equal(fileJson.ok, false);
+    assert.equal(fileJson.code, "UPSTREAM_TIMEOUT");
   });
 });

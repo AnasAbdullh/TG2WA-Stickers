@@ -12,6 +12,11 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, X-TG2WA-Key, X-App-Key",
 };
 
+function isTimeoutError(err) {
+  const name = err?.name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
 function fetchWithTimeout(fetchImpl, url, init = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
   if (!init.signal && typeof AbortSignal?.timeout === "function") {
     return fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
@@ -438,8 +443,14 @@ export function createFetchHandler(nowFn = () => Date.now()) {
         return await handleGetFile(url, env);
       }
       return jsonResponse({ error: "NOT_FOUND" }, 404);
-    } catch {
+    } catch (err) {
       // Never leak upstream URLs containing TELEGRAM_BOT_TOKEN
+      if (isTimeoutError(err)) {
+        return jsonResponse(
+          { ok: false, code: "UPSTREAM_TIMEOUT", error: "UPSTREAM_TIMEOUT" },
+          504
+        );
+      }
       return jsonResponse(
         { ok: false, code: "INTERNAL_ERROR", error: "INTERNAL_ERROR" },
         500

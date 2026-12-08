@@ -229,13 +229,21 @@ class StickerResignAndVaultTest {
             FfmpegExecutionResult(true, 0, "")
         }
         val engine = createEngine(permanentRoot, runner)
+        val staticConverter = StaticWebpConverter(runner, tempFolder.root)
         val resignProcessor = StickerResignProcessor(
-            staticWebpConverter = StaticWebpConverter(runner, tempFolder.root),
+            staticWebpConverter = staticConverter,
             webmVideoConverter = WebmVideoConverter(runner, tempFolder.root),
             ffmpegRunner = runner,
             tempRootDir = tempFolder.root
         )
-        val repo = StickerPackRepository(context, dao, ProxyApiClient(), engine, resignProcessor)
+        val repo = StickerPackRepository(
+            context = context,
+            dao = dao,
+            apiClient = ProxyApiClient(),
+            conversionEngine = engine,
+            resignProcessor = resignProcessor,
+            staticWebpConverter = staticConverter
+        )
 
         // Seed old pack with 3 stickers on disk, then delete 3rd file so re-sign fails mid-way
         val oldId = "atomic_old_pack"
@@ -397,6 +405,126 @@ class StickerResignAndVaultTest {
         assertEquals("CatsPack", store.getSavedTelegramPacks().first().name)
         store.removeSavedTelegramPack("CatsPack")
         assertEquals(0, store.getSavedTelegramPacks().size)
+    }
+
+    @Test
+    fun `scenario 12 - 1-2 vault stickers auto-pad static and 2-frame animated placeholders for new pack and add cleanly to existing pack`() = runBlocking {
+        // Validator allows 1-2 when allowUnderMinWithPadding = true, still rejects empty and mixed
+        assertEquals(
+            ResignValidationResult.Valid,
+            StickerResignValidator.validateSelection(
+                selectedIsAnimatedFlags = listOf(false),
+                mode = ResignDestinationMode.NEW_PACK,
+                allowUnderMinWithPadding = true
+            )
+        )
+        assertEquals(
+            ResignValidationResult.Valid,
+            StickerResignValidator.validateSelection(
+                selectedIsAnimatedFlags = listOf(true, true),
+                mode = ResignDestinationMode.NEW_PACK,
+                allowUnderMinWithPadding = true
+            )
+        )
+        assertEquals(
+            ResignValidationResult.Invalid(ResignInvalidReason.MIXED_TYPES),
+            StickerResignValidator.validateSelection(
+                selectedIsAnimatedFlags = listOf(false, true),
+                mode = ResignDestinationMode.NEW_PACK,
+                allowUnderMinWithPadding = true
+            )
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getInstance(context)
+        val dao = db.stickerPackDao()
+        val permanentRoot = File(context.filesDir, "stickers").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+
+        val runner = FfmpegRunner { args ->
+            val target = File(args.last())
+            if (args.any { it == "libwebp_anim" }) {
+                TestMediaFixtures.writeAnimatedWebp(target, frameDurationsMs = listOf(500, 500), targetSize = 16_000)
+            } else if (args.any { it == "libwebp" }) {
+                TestMediaFixtures.writeStaticWebp(target, width = 512, height = 512, size = 12_000)
+            } else {
+                val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(Color.MAGENTA)
+                target.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bmp.recycle()
+            }
+            FfmpegExecutionResult(true, 0, "")
+        }
+        val engine = createEngine(permanentRoot, runner)
+        val staticConverter = StaticWebpConverter(runner, tempFolder.root)
+        val resignProcessor = StickerResignProcessor(
+            staticWebpConverter = staticConverter,
+            webmVideoConverter = WebmVideoConverter(runner, tempFolder.root),
+            ffmpegRunner = runner,
+            tempRootDir = tempFolder.root
+        )
+        val repo = StickerPackRepository(
+            context = context,
+            dao = dao,
+            apiClient = ProxyApiClient(),
+            conversionEngine = engine,
+            resignProcessor = resignProcessor,
+            staticWebpConverter = staticConverter
+        )
+
+        val srcDir = tempFolder.newFolder("pad_inputs")
+        val staticOne = File(srcDir, "s1.webp").apply {
+            writeBytes(TestMediaFixtures.buildStaticWebpBytes(512, 512, 8_000))
+        }
+        val animOne = File(srcDir, "a1.webp").apply {
+            writeBytes(TestMediaFixtures.buildAnimatedWebpBytes(512, 512, listOf(80, 80), targetSize = 12_000))
+        }
+        val animTwo = File(srcDir, "a2.webp").apply {
+            writeBytes(TestMediaFixtures.buildAnimatedWebpBytes(512, 512, listOf(80, 80), targetSize = 12_000))
+        }
+
+        // 1 static sticker -> padded to 3 valid static stickers
+        val staticPack = repo.createReSignedPacksFromWebpFiles(
+            packTitle = "Single Static",
+            publisher = "Anas",
+            inputs = listOf(ReSignStickerInput(file = staticOne, isAnimated = false)),
+            allowUnderMinWithPadding = true
+        ).getOrThrow().single()
+        assertFalse(staticPack.animatedStickerPack)
+        val staticStored = withContext(Dispatchers.IO) { dao.getPackWithStickers(staticPack.identifier) }!!
+        assertEquals(3, staticStored.stickers.size)
+        for (s in staticStored.stickers) {
+            val f = File(permanentRoot, "${staticPack.identifier}/${s.imageFileName}")
+            assertTrue(WhatsAppValidationSpec.isValidStaticStickerPostExif(f))
+        }
+
+        // 2 animated stickers -> padded to 3 valid animated stickers (zero static fillers)
+        val animPack = repo.createReSignedPacksFromWebpFiles(
+            packTitle = "Two Animated",
+            publisher = "Anas",
+            inputs = listOf(
+                ReSignStickerInput(file = animOne, isAnimated = true),
+                ReSignStickerInput(file = animTwo, isAnimated = true)
+            ),
+            allowUnderMinWithPadding = true
+        ).getOrThrow().single()
+        assertTrue(animPack.animatedStickerPack)
+        val animStored = withContext(Dispatchers.IO) { dao.getPackWithStickers(animPack.identifier) }!!
+        assertEquals(3, animStored.stickers.size)
+        for (s in animStored.stickers) {
+            val f = File(permanentRoot, "${animPack.identifier}/${s.imageFileName}")
+            assertTrue(WhatsAppValidationSpec.isValidAnimatedStickerPostExif(f))
+        }
+
+        // Appending 1 sticker to an existing pack adds directly with ZERO filler stickers (3 -> 4)
+        repo.appendStickersToExistingPack(
+            packIdentifier = staticPack.identifier,
+            inputs = listOf(ReSignStickerInput(file = staticOne, isAnimated = false))
+        ).getOrThrow()
+        val afterAppend = withContext(Dispatchers.IO) { dao.getPackWithStickers(staticPack.identifier) }!!
+        assertEquals(4, afterAppend.stickers.size)
     }
 
     private fun createEngine(root: File, runner: FfmpegRunner): ConversionEngine {

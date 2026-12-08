@@ -366,3 +366,32 @@ test("POST /api/report-error validates APP_CLIENT_KEY, sanitizes, rate-limits, a
     globalThis.fetch = originalFetch;
   }
 });
+
+test("returns 504 UPSTREAM_TIMEOUT when upstream Telegram request times out", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  };
+
+  try {
+    const packRes = await worker.fetch(
+      new Request("https://proxy.example/api/pack?name=SlowPack"),
+      { TELEGRAM_BOT_TOKEN: "secret" }
+    );
+    assert.equal(packRes.status, 504);
+    const packJson = await packRes.json();
+    assert.equal(packJson.ok, false);
+    assert.equal(packJson.code, "UPSTREAM_TIMEOUT");
+
+    const fileRes = await worker.fetch(
+      new Request("https://proxy.example/api/file?file_id=CAACAgQAAxkBAAIB"),
+      { TELEGRAM_BOT_TOKEN: "secret" }
+    );
+    assert.equal(fileRes.status, 504);
+    const fileJson = await fileRes.json();
+    assert.equal(fileJson.ok, false);
+    assert.equal(fileJson.code, "UPSTREAM_TIMEOUT");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

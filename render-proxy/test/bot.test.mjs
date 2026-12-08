@@ -721,3 +721,80 @@ test("failed getStickerSet requests do not consume user rate-limit quota", async
   await sendLink("Valid4");
   assert.ok(messages.some((m) => m.includes("limit") || m.includes("wait")));
 });
+
+test("POST /api/telegram-webhook fails closed (503) when WEBHOOK_SECRET is unset or blank", async () => {
+  const server = http.createServer(
+    createRequestHandler(
+      { BOT_TOKEN: "bot123", WEBHOOK_SECRET: "   " },
+      async () => new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 })
+    )
+  );
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const res = await fetch(`${baseUrl}/api/telegram-webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ update_id: 99 }),
+    });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).error, "WEBHOOK_SECRET_NOT_CONFIGURED");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("createTelegramBot attaches AbortSignal timeouts and recovers queue after upstream timeout", async () => {
+  const seenSignals = [];
+  const editedOrSent = [];
+  let shouldTimeout = true;
+
+  const mockFetch = async (url, init) => {
+    seenSignals.push(init?.signal instanceof AbortSignal);
+    const s = String(url);
+    if (s.includes("/sendMessage")) {
+      const body = JSON.parse(init.body);
+      editedOrSent.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 901 } }), { status: 200 });
+    }
+    if (s.includes("/editMessageText")) {
+      const body = JSON.parse(init.body);
+      editedOrSent.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+    }
+    if (s.includes("/getStickerSet")) {
+      if (shouldTimeout) {
+        throw new DOMException("Timed out", "TimeoutError");
+      }
+      return new Response(
+        JSON.stringify({ ok: false, error_code: 400, description: "STICKERSET_INVALID" }),
+        { status: 400 }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+  };
+
+  const bot = createTelegramBot({ BOT_TOKEN: "test_token" }, mockFetch);
+  await bot.handleUpdate({
+    message: {
+      chat: { id: 12 },
+      from: { id: 12, language_code: "en" },
+      text: "https://t.me/addstickers/HungPack",
+    },
+  });
+  assert.ok(seenSignals.every(Boolean));
+  assert.ok(editedOrSent.some((t) => t.includes("Failed to convert")));
+  assert.equal(bot.getQueueLength(), 0);
+
+  shouldTimeout = false;
+  await bot.handleUpdate({
+    message: {
+      chat: { id: 12 },
+      from: { id: 12, language_code: "en" },
+      text: "https://t.me/addstickers/NextPack",
+    },
+  });
+  assert.ok(editedOrSent.some((t) => t.includes("not found")));
+});

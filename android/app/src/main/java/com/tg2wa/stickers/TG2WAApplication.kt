@@ -282,12 +282,17 @@ class AppContainer(context: Context) {
         ffmpegRunner = ffmpegRunner
     )
 
+    private val isLowRamDevice: Boolean = ConversionEngine.isLowMemoryDevice(appContext)
+
     val conversionEngine: ConversionEngine = ConversionEngine(
         staticWebpConverter = staticWebpConverter,
         webmVideoConverter = webmVideoConverter,
         tgsVectorConverter = tgsVectorConverter,
         trayIconGenerator = trayIconGenerator,
         permanentStickersRoot = permanentStickersDir,
+        conversionConcurrency = ConversionEngine.defaultConversionConcurrency(isLowRamDevice),
+        staticConcurrency = ConversionEngine.defaultStaticConcurrency(isLowRamDevice),
+        animatedConcurrency = ConversionEngine.defaultAnimatedConcurrency(isLowRamDevice),
         resignProcessor = resignProcessor
     )
 

@@ -85,6 +85,27 @@ data class RemoteNotice(
             bodyEn.trim().ifBlank { bodyAr.trim() }
         }
     }
+
+    val safeActionUrl: String
+        get() = actionUrl.trim().takeIf { isAllowedNoticeActionUrl(it) }.orEmpty()
+
+    companion object {
+        private val TRUSTED_ACTION_HOSTS = setOf(
+            "github.com",
+            "raw.githubusercontent.com",
+            "t.me",
+            "telegram.me"
+        )
+
+        fun isAllowedNoticeActionUrl(url: String): Boolean {
+            val parsed = url.trim().toHttpUrlOrNull() ?: return false
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+            val host = parsed.host.lowercase(Locale.ROOT)
+            return host in TRUSTED_ACTION_HOSTS ||
+                host.endsWith(".github.com")
+        }
+    }
 }
 
 interface UpdatePreferences {
@@ -411,7 +432,7 @@ class RemoteNoticeFetcher(
                 val notice = json.decodeFromString<RemoteNotice>(body)
                 if (!notice.active || notice.id.isBlank()) return@withContext null
                 if (isDismissed(notice.id)) return@withContext null
-                notice
+                notice.copy(actionUrl = notice.safeActionUrl)
             }
         } catch (ce: CancellationException) {
             throw ce

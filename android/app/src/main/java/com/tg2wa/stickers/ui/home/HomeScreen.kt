@@ -5,8 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -29,7 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
@@ -82,6 +87,7 @@ import com.tg2wa.stickers.ui.common.rememberWhatsAppExportController
 import com.tg2wa.stickers.ui.progress.ConversionProgressSheet
 import com.tg2wa.stickers.ui.theme.oceanicColors
 import com.tg2wa.stickers.ui.theme.oceanicSwitchColors
+import com.tg2wa.stickers.update.RemoteNotice
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -250,6 +256,7 @@ fun HomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var groupPendingDelete by remember { mutableStateOf<PackGroupUiModel?>(null) }
     var showReportIssueDialog by remember { mutableStateOf(false) }
+    var showCreateFromDeviceSheet by remember { mutableStateOf(false) }
 
     BackHandler(enabled = selectedTab != MainTab.IMPORT) {
         if (selectedTab == MainTab.PACKS && searchQuery.isNotEmpty()) {
@@ -259,9 +266,7 @@ fun HomeScreen(
         }
     }
 
-    val localMediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = remember { OpenMultipleMediaChooserContract() }
-    ) { uris ->
+    fun handlePickedLocalUris(uris: List<Uri>) {
         if (uris.isNotEmpty()) {
             onRequestNotificationPermission()
             val trimmedUris = if (uris.size > MAX_LOCAL_IMPORT_ITEMS) {
@@ -274,6 +279,18 @@ fun HomeScreen(
             }
             viewModel.startLocalMediaImport(trimmedUris)
         }
+    }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_LOCAL_IMPORT_ITEMS)
+    ) { uris ->
+        handlePickedLocalUris(uris)
+    }
+
+    val fileManagerPickerLauncher = rememberLauncherForActivityResult(
+        contract = remember { LocalFileManagerGetContentContract() }
+    ) { uris ->
+        handlePickedLocalUris(uris)
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -490,8 +507,10 @@ fun HomeScreen(
                         onViewUpdateClick = viewModel::openAvailableUpdateDialog,
                         onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                         onOpenNoticeAction = { url ->
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            if (RemoteNotice.isAllowedNoticeActionUrl(url)) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())))
+                                }
                             }
                         },
                         onDismissNotice = viewModel::dismissNotice,
@@ -517,7 +536,7 @@ fun HomeScreen(
                         },
                         onCancelImport = viewModel::cancelConversionById,
                         onCreateFromDeviceClick = {
-                            localMediaPickerLauncher.launch(Unit)
+                            showCreateFromDeviceSheet = true
                         },
                         onOpenVaultClick = onOpenWhatsAppVault,
                         onOpenSavedTelegramPack = { saved ->
@@ -730,6 +749,22 @@ fun HomeScreen(
         )
     }
 
+    if (showCreateFromDeviceSheet) {
+        CreateFromDevicePickerSheet(
+            onPickGallery = {
+                showCreateFromDeviceSheet = false
+                galleryPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+            },
+            onPickFiles = {
+                showCreateFromDeviceSheet = false
+                fileManagerPickerLauncher.launch(Unit)
+            },
+            onDismiss = { showCreateFromDeviceSheet = false }
+        )
+    }
+
     if (!privacyOnboardingCompleted) {
         PrivacyOnboardingSheet(
             onContinue = { crashReportsOptIn, noticesOptIn ->
@@ -904,27 +939,141 @@ private fun PrivacyOnboardingSheet(
 
 internal const val MAX_LOCAL_IMPORT_ITEMS = 120
 
-internal class OpenMultipleMediaChooserContract : ActivityResultContract<Unit, List<Uri>>() {
-    override fun createIntent(context: Context, input: Unit): Intent {
-        val innerIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            type = "*/*"
-            putExtra(
-                Intent.EXTRA_MIME_TYPES,
-                arrayOf(
-                    "image/*",
-                    "video/*",
-                    "application/gzip",
-                    "application/x-gzip",
-                    "application/octet-stream"
-                )
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateFromDevicePickerSheet(
+    onPickGallery: () -> Unit,
+    onPickFiles: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val oceanic = MaterialTheme.oceanicColors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = oceanic.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.create_from_device_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = oceanic.textPrimary
             )
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            addCategory(Intent.CATEGORY_OPENABLE)
+
+            OceanicCard(onClick = onPickGallery) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = oceanic.cyan.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, oceanic.cyan.copy(alpha = 0.35f)),
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoLibrary,
+                                contentDescription = null,
+                                tint = oceanic.cyan,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.picker_gallery_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = oceanic.textPrimary
+                        )
+                        Text(
+                            text = stringResource(R.string.picker_gallery_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = oceanic.textMuted
+                        )
+                    }
+                }
+            }
+
+            OceanicCard(onClick = onPickFiles) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = oceanic.mint.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, oceanic.mint.copy(alpha = 0.35f)),
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = oceanic.mint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.picker_files_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = oceanic.textPrimary
+                        )
+                        Text(
+                            text = stringResource(R.string.picker_files_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = oceanic.textMuted
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
         }
-        return Intent.createChooser(
-            innerIntent,
-            context.getString(R.string.local_media_chooser_title)
-        )
+    }
+}
+
+internal class LocalFileManagerGetContentContract : ActivityResultContract<Unit, List<Uri>>() {
+    override fun createIntent(context: Context, input: Unit): Intent {
+        return Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            putExtra(Intent.EXTRA_LOCAL_ONLY, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(
+                    DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildRootUri(
+                        "com.android.providers.downloads.documents",
+                        "downloads"
+                    )
+                )
+            }
+        }
     }
 
     override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {

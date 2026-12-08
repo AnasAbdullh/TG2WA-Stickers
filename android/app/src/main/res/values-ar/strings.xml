@@ -355,4 +355,9 @@
     <string name="local_media_limit_reached">تم تحديد أول %1$d ملفاً (الحد الأقصى للاستيراد الواحد).</string>
     <string name="active_imports_count">عمليات الاستيراد النشطة (%1$d)</string>
     <string name="error_no_internet">لا يوجد اتصال بالإنترنت. يرجى التحقق من الشبكة والمحاولة مرة أخرى.</string>
+    <string name="vault_auto_pad_hint">يتطلب واتساب 3 ملصقات على الأقل — سيتم إضافة %1$d ملصق شفاف تلقائياً لإكمال الحزمة.</string>
+    <string name="picker_gallery_title">المعرض / الصور</string>
+    <string name="picker_gallery_subtitle">اختيار الصور وملفات GIF والفيديو مباشرة من معرض الصور</string>
+    <string name="picker_files_title">مدير الملفات</string>
+    <string name="picker_files_subtitle">تصفح المجلدات والملفات على جهازك</string>
 </resources>

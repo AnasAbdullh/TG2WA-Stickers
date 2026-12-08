@@ -731,8 +731,8 @@ class ProxyApiClient(
         const val DNS_LOG_TAG = "TG2WA_DNS"
         const val TELEGRAM_API_ORIGIN = "https://api.telegram.org"
 
-        const val EDGE_CONNECT_TIMEOUT_MS = 3_500L
-        const val EDGE_READ_TIMEOUT_MS = 45_000L
+        const val EDGE_CONNECT_TIMEOUT_MS = 8_000L
+        const val EDGE_READ_TIMEOUT_MS = 12_000L
         const val EDGE_WRITE_TIMEOUT_MS = 30_000L
 
         const val FALLBACK_CONNECT_TIMEOUT_MS = 15_000L
@@ -743,7 +743,8 @@ class ProxyApiClient(
             httpCode == 403 || httpCode in 500..599
 
         internal fun isTransientStatus(httpCode: Int, apiErrorCode: Int?): Boolean =
-            httpCode == 429 || apiErrorCode == 429 || httpCode == 502 || httpCode == 503
+            httpCode == 429 || apiErrorCode == 429 ||
+                httpCode == 502 || httpCode == 503 || httpCode == 504
 
         internal fun parseRetryAfterMs(headerValue: String?): Long? {
             val seconds = headerValue?.trim()?.toLongOrNull() ?: return null
@@ -756,7 +757,7 @@ class ProxyApiClient(
             attempt: Int
         ): Long = when (httpCode) {
             429 -> parseRetryAfterMs(retryAfterHeader) ?: (500L * attempt)
-            502, 503 -> 400L * attempt
+            502, 503, 504 -> 400L * attempt
             else -> 300L * attempt
         }
 

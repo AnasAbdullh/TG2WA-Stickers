@@ -52,7 +52,8 @@ object StickerResignValidator {
     fun validateSelection(
         selectedIsAnimatedFlags: List<Boolean>,
         mode: ResignDestinationMode,
-        targetPack: ExistingPackSummary? = null
+        targetPack: ExistingPackSummary? = null,
+        allowUnderMinWithPadding: Boolean = false
     ): ResignValidationResult {
         if (selectedIsAnimatedFlags.isEmpty()) {
             return ResignValidationResult.Invalid(ResignInvalidReason.EMPTY_SELECTION)
@@ -66,7 +67,7 @@ object StickerResignValidator {
 
         return when (mode) {
             ResignDestinationMode.NEW_PACK -> {
-                if (selectedIsAnimatedFlags.size < MIN_NEW_PACK_STICKERS) {
+                if (!allowUnderMinWithPadding && selectedIsAnimatedFlags.size < MIN_NEW_PACK_STICKERS) {
                     ResignValidationResult.Invalid(ResignInvalidReason.TOO_FEW_FOR_NEW_PACK)
                 } else {
                     ResignValidationResult.Valid
