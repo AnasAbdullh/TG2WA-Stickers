@@ -2,14 +2,14 @@
     <string name="app_name">ملصقات TG2WA</string>
     <string name="settings_content_desc">الإعدادات</string>
     <string name="import_card_title">استيراد حزمة ملصقات أو إيموجي من تيليجرام</string>
-    <string name="import_placeholder">https://t.me/addstickers/pack_name أو addemoji/...</string>
+    <string name="import_placeholder">\u2066https://t.me/addstickers/pack_name\u2069 أو \u2066addemoji/...\u2069</string>
     <string name="action_paste">لصق</string>
     <string name="action_import">استيراد</string>
     <string name="clipboard_empty">الحافظة فارغة</string>
-    <string name="invalid_pack_input">أدخل رابط t.me/addstickers/&lt;name&gt; أو t.me/addemoji/&lt;name&gt; أو اسم حزمة صالحاً.</string>
+    <string name="invalid_pack_input">أدخل رابط \u2066t.me/addstickers/&lt;name&gt;\u2069 أو \u2066t.me/addemoji/&lt;name&gt;\u2069 أو اسم حزمة صالحاً.</string>
     <string name="converted_packs_header">الحزم المحوّلة (%1$d)</string>
     <string name="empty_state_title">لا توجد حزم ملصقات بعد</string>
-    <string name="empty_state_subtitle">الصق رابط t.me/addstickers/… أو t.me/addemoji/… أعلاه، أو شارك الحزمة مباشرة من تطبيق تيليجرام.</string>
+    <string name="empty_state_subtitle">الصق رابط \u2066t.me/addstickers/…\u2069 أو \u2066t.me/addemoji/…\u2069 أعلاه، أو شارك الحزمة مباشرة من تطبيق تيليجرام.</string>
     <string name="stickers_count_publisher">%1$d ملصقاً • %2$s</string>
     <string name="stickers_count_only">%1$d ملصقاً</string>
     <string name="badge_animated">متحركة</string>
@@ -197,7 +197,7 @@
     <string name="nav_settings">الإعدادات</string>
     <string name="telegram_link_card_title">رابط تيليجرام</string>
     <string name="telegram_url_label">الرابط</string>
-    <string name="telegram_url_placeholder">https://t.me/addstickers/...</string>
+    <string name="telegram_url_placeholder">\u2066https://t.me/addstickers/...\u2069</string>
     <string name="import_from_telegram_button">استيراد الحزمة</string>
     <string name="create_from_device_title">إنشاء من الجهاز</string>
     <string name="tag_photos">صور</string>
@@ -332,8 +332,8 @@
     <string name="export_format_gif_desc">صورة GIF متحركة وشفافة بسلاسة</string>
     <string name="export_format_mp4_title">MP4 (فيديو عالي الدقة)</string>
     <string name="export_format_mp4_desc">متوافق مع المعرض وحالات واتساب وتطبيقات التواصل</string>
-    <string name="export_dest_pictures">يُحفظ في Pictures/TG2WA Stickers</string>
-    <string name="export_dest_movies">يُحفظ في Movies/TG2WA Stickers</string>
+    <string name="export_dest_pictures">يُحفظ في \u2066Pictures/TG2WA Stickers\u2069</string>
+    <string name="export_dest_movies">يُحفظ في \u2066Movies/TG2WA Stickers\u2069</string>
     <string name="export_in_progress">جارٍ التصدير %1$d / %2$d…</string>
     <string name="export_success_toast">تم حفظ %1$d ملف في %2$s</string>
     <string name="export_partial_toast">تم حفظ %1$d ملف في %2$s (تم تخطي %3$d)</string>
@@ -345,7 +345,7 @@
     <string name="tg_preview_download_failed">فشل تنزيل الملصقات. تحقق من اتصالك وحاول مرة أخرى.</string>
 
     <!-- v1.4.0: Multi-pack concurrent imports, duplicate guard & strict validation -->
-    <string name="invalid_pack_link_inline">يرجى إدخال رابط حزمة ملصقات تيليجرام صحيح (مثل t.me/addstickers/...).</string>
+    <string name="invalid_pack_link_inline">يرجى إدخال رابط حزمة ملصقات تيليجرام صحيح (مثل \u2066t.me/addstickers/...\u2069).</string>
     <string name="import_already_in_progress">هذه الحزمة قيد الاستيراد بالفعل.</string>
     <string name="existing_pack_dialog_title">الحزمة مستوردة مسبقاً</string>
     <string name="existing_pack_dialog_message">الحزمة &quot;%1$s&quot; موجودة بالفعل في حزمي. هل تريد فتحها أم إعادة تحميلها من تيليجرام؟</string>
@@ -360,4 +360,12 @@
     <string name="picker_gallery_subtitle">اختيار الصور وملفات GIF والفيديو مباشرة من معرض الصور</string>
     <string name="picker_files_title">مدير الملفات</string>
     <string name="picker_files_subtitle">تصفح المجلدات والملفات على جهازك</string>
+    <string name="error_pack_min_stickers_same_type">يتطلب واتساب 3 ملصقات صالحة على الأقل من نفس النوع (ثابتة أو متحركة) في الحزمة الواحدة.</string>
+    <string name="error_pack_fewer_than_three_compliant">فشل التحويل: بقي أقل من 3 ملصقات صالحة ومطابقة لشروط واتساب.</string>
+    <string name="error_no_convertible_telegram_stickers">لم يتم العثور على ملصقات قابلة للتحويل في حزمة تيليجرام هذه.</string>
+    <string name="error_no_convertible_local_files">لم يتم تحديد ملفات وسائط محلية قابلة للتحويل.</string>
+    <string name="error_telegram_fetch_failed">تعذر جلب حزمة ملصقات تيليجرام. يرجى المحاولة مرة أخرى.</string>
+    <string name="resign_pack_failed_generic">فشل تغيير توقيع الحزمة. يرجى المحاولة مرة أخرى.</string>
+    <string name="warning_items_skipped">تم تخطي %1$d عنصر بسبب فشل التحويل أو تجاوز حدود واتساب أو عدم دعم الصيغة.</string>
+    <string name="warning_items_excluded_min_pack">تم استبعاد %1$d عنصر لأن واتساب يتطلب 3 ملصقات على الأقل لكل حزمة ثابتة أو متحركة.</string>
 </resources>

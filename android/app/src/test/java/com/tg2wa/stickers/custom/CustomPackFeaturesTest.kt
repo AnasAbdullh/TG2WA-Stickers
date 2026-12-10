@@ -1404,10 +1404,13 @@ class CustomPackFeaturesTest {
             assertFalse(workerMsg.contains("tg2wa-proxy.onrender.com"))
         }
 
-        // Non-network errors are preserved as-is
+        // Non-network, unknown errors fall back to the localized generic message rather than leaking raw exception text
         val nonNetwork = IllegalStateException("Unexpected parser bug")
         assertEquals(null, resolveFriendlyNetworkError(context, nonNetwork))
-        assertEquals("Unexpected parser bug", PackConversionWorker.resolveTelegramErrorMessage(context, nonNetwork))
+        assertEquals(
+            context.getString(com.tg2wa.stickers.R.string.worker_conversion_failed),
+            PackConversionWorker.resolveTelegramErrorMessage(context, nonNetwork)
+        )
     }
 
     @Test
@@ -1608,6 +1611,52 @@ class CustomPackFeaturesTest {
         assertEquals(listOf("s1"), warmState.items.map { it.id })
 
         VaultStickerScanner.clearInMemoryCache()
+    }
+
+    @Test
+    fun `importing fewer than 3 stickers or mixed types resolves to localized min-stickers error`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = tempFolder.newFolder("min_stickers_error_root")
+        val engine = createEngine(root)
+        val inputs = (0..1).map { idx ->
+            val file = tempFolder.newFile("anim_only_$idx.webp").apply {
+                writeBytes(com.tg2wa.stickers.domain.converter.TestMediaFixtures.buildAnimatedWebpBytes())
+            }
+            LocalMediaInput(file = file, kind = LocalMediaKind.ANIMATED_WEBP)
+        }
+
+        val thrown = runCatching {
+            engine.convertAndPackageLocal(
+                sourceKey = "too_few_local",
+                packTitle = "Too Few",
+                localInputs = inputs,
+                onConvertProgress = { _, _ -> },
+                onValidating = {}
+            )
+        }.exceptionOrNull()
+
+        assertTrue(thrown is com.tg2wa.stickers.domain.converter.ConversionException)
+        assertEquals(
+            context.getString(com.tg2wa.stickers.R.string.error_pack_min_stickers_same_type),
+            PackConversionWorker.resolveTelegramErrorMessage(context, thrown!!)
+        )
+
+        val arConfig = android.content.res.Configuration(context.resources.configuration).apply {
+            setLocale(java.util.Locale("ar"))
+        }
+        val arContext = context.createConfigurationContext(arConfig)
+        val arMessage = PackConversionWorker.resolveTelegramErrorMessage(arContext, thrown)
+        assertEquals(
+            arContext.getString(com.tg2wa.stickers.R.string.error_pack_min_stickers_same_type),
+            arMessage
+        )
+        assertFalse(arMessage.contains("WhatsApp requires"))
+        assertFalse(
+            com.tg2wa.stickers.util.resolveResignErrorMessage(
+                arContext,
+                IllegalStateException("Internal SQLite error")
+            ).contains("Internal SQLite error")
+        )
     }
 
     private fun createEngine(root: File): ConversionEngine {

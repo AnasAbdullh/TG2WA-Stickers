@@ -29,7 +29,8 @@ import com.tg2wa.stickers.domain.model.StickerFormat
 import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.splitter.PackSplitter
 import com.tg2wa.stickers.util.isNetworkAvailable
-import com.tg2wa.stickers.util.resolveFriendlyNetworkError
+import com.tg2wa.stickers.util.resolveResignErrorMessage
+import com.tg2wa.stickers.util.resolveUserErrorMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -171,14 +172,11 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
                 },
                 onFailure = { err ->
                     _isLoadingPack.value = false
-                    _loadError.value = when {
-                        err is InvalidStickerPackException ->
-                            app.getString(R.string.error_invalid_sticker_pack)
-                        else ->
-                            resolveFriendlyNetworkError(app, err)
-                                ?: err.message
-                                ?: app.getString(R.string.tg_preview_load_failed)
-                    }
+                    _loadError.value = resolveUserErrorMessage(
+                        app,
+                        err,
+                        R.string.tg_preview_load_failed
+                    )
                 }
             )
         }
@@ -320,7 +318,7 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
                 _feedbackMessage.value = app.getString(R.string.vault_resign_success, output.packs.size)
                 output.packs.firstOrNull()?.pack?.identifier?.let(onPackCreated)
             } catch (t: Throwable) {
-                _feedbackMessage.value = app.getString(R.string.resign_pack_failed, t.message ?: "")
+                _feedbackMessage.value = resolveResignErrorMessage(app, t)
             } finally {
                 _isImportingSelected.value = false
             }
@@ -399,7 +397,7 @@ class TelegramPackPreviewViewModel(application: Application) : AndroidViewModel(
                         onAppended(targetPack.identifier)
                     },
                     onFailure = { err ->
-                        _feedbackMessage.value = app.getString(R.string.resign_pack_failed, err.message ?: "")
+                        _feedbackMessage.value = resolveResignErrorMessage(app, err)
                     }
                 )
             } finally {

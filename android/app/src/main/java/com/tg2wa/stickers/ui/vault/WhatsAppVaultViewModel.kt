@@ -21,6 +21,7 @@ import com.tg2wa.stickers.domain.model.StickerPack
 import com.tg2wa.stickers.domain.vault.VaultSortOrder
 import com.tg2wa.stickers.domain.vault.VaultStickerItem
 import com.tg2wa.stickers.domain.vault.VaultStickerScanner
+import com.tg2wa.stickers.util.resolveResignErrorMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -429,10 +430,7 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                         created.firstOrNull()?.let { onPackCreated(it.identifier) }
                     },
                     onFailure = { err ->
-                        _feedbackMessage.value = app.getString(
-                            R.string.resign_pack_failed,
-                            err.message ?: ""
-                        )
+                        _feedbackMessage.value = resolveResignErrorMessage(app, err)
                     }
                 )
             } finally {
@@ -499,10 +497,7 @@ class WhatsAppVaultViewModel(application: Application) : AndroidViewModel(applic
                         onAppended(targetPack.identifier)
                     },
                     onFailure = { err ->
-                        _feedbackMessage.value = app.getString(
-                            R.string.resign_pack_failed,
-                            err.message ?: ""
-                        )
+                        _feedbackMessage.value = resolveResignErrorMessage(app, err)
                     }
                 )
             } finally {

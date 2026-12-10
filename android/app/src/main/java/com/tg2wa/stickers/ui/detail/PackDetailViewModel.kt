@@ -17,6 +17,7 @@ import com.tg2wa.stickers.domain.splitter.PackGroupHelper
 import com.tg2wa.stickers.domain.splitter.StickerSelectionHelper
 import com.tg2wa.stickers.reporting.CrashReportManager
 import com.tg2wa.stickers.util.UriMediaCopier
+import com.tg2wa.stickers.util.resolveResignErrorMessage
 import com.tg2wa.stickers.whatsapp.WhitelistCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -219,10 +220,7 @@ class PackDetailViewModel(application: Application) : AndroidViewModel(applicati
                         onCompleted(firstId)
                     },
                     onFailure = { err ->
-                        _feedbackMessage.value = app.getString(
-                            R.string.resign_pack_failed,
-                            err.message ?: ""
-                        )
+                        _feedbackMessage.value = resolveResignErrorMessage(app, err)
                     }
                 )
             } finally {

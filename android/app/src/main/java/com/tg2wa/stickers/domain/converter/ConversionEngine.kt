@@ -39,11 +39,24 @@ data class ConvertedPackBundle(
     val stagedDir: File
 )
 
+enum class ConversionFailureReason {
+    NO_CONVERTIBLE_TELEGRAM_STICKERS,
+    NO_CONVERTIBLE_LOCAL_FILES,
+    MIN_STICKERS_SAME_TYPE,
+    FEWER_THAN_THREE_COMPLIANT
+}
+
+class ConversionException(
+    val reason: ConversionFailureReason,
+    message: String
+) : IllegalStateException(message)
+
 data class ConversionOutput(
     val packs: List<ConvertedPackBundle>,
     val skippedCount: Int,
     val warningMessage: String?,
-    val stagingRoot: File? = null
+    val stagingRoot: File? = null,
+    val rejectedByTypeCount: Int = 0
 )
 
 private data class ConvertedStickerItem(
@@ -208,7 +221,10 @@ class ConversionEngine(
             }
 
             if (downloadedCount.get() == 0) {
-                error("No convertible stickers found in this Telegram pack.")
+                throw ConversionException(
+                    ConversionFailureReason.NO_CONVERTIBLE_TELEGRAM_STICKERS,
+                    "No convertible stickers found in this Telegram pack."
+                )
             }
 
             onValidating()
@@ -307,7 +323,10 @@ class ConversionEngine(
         onValidating: suspend () -> Unit
     ): ConversionOutput = withContext(Dispatchers.IO) {
         if (localInputs.isEmpty()) {
-            error("No convertible local media files selected.")
+            throw ConversionException(
+                ConversionFailureReason.NO_CONVERTIBLE_LOCAL_FILES,
+                "No convertible local media files selected."
+            )
         }
 
         val stagingRoot = File(permanentStickersRoot, ".staging_${UUID.randomUUID()}").apply {
@@ -445,9 +464,15 @@ class ConversionEngine(
         if (splitResult.chunks.isEmpty()) {
             val tooFew = splitResult.rejected.any { it.reason == SplitRejectionReason.TOO_FEW_STICKERS }
             if (tooFew) {
-                error("WhatsApp requires at least 3 valid stickers of the same type (static or animated) per pack.")
+                throw ConversionException(
+                    ConversionFailureReason.MIN_STICKERS_SAME_TYPE,
+                    "WhatsApp requires at least 3 valid stickers of the same type (static or animated) per pack."
+                )
             } else {
-                error("Conversion failed: fewer than 3 valid WhatsApp-compliant stickers remained.")
+                throw ConversionException(
+                    ConversionFailureReason.FEWER_THAN_THREE_COMPLIANT,
+                    "Conversion failed: fewer than 3 valid WhatsApp-compliant stickers remained."
+                )
             }
         }
 
@@ -570,12 +595,12 @@ class ConversionEngine(
             )
         }
 
+        val rejectedTotal = splitResult.rejected.sumOf { it.items.size }
         val warnings = buildList {
             if (skippedCount > 0) {
                 add("$skippedCount item(s) skipped because they failed conversion, exceeded WhatsApp limits, or were unsupported.")
             }
-            if (splitResult.rejected.isNotEmpty()) {
-                val rejectedTotal = splitResult.rejected.sumOf { it.items.size }
+            if (rejectedTotal > 0) {
                 add("$rejectedTotal item(s) excluded because WhatsApp requires at least 3 stickers per static/animated pack.")
             }
         }.takeIf { it.isNotEmpty() }?.joinToString(" ")
@@ -585,7 +610,8 @@ class ConversionEngine(
             packs = createdBundles,
             skippedCount = skippedCount,
             warningMessage = warnings,
-            stagingRoot = stagingRoot
+            stagingRoot = stagingRoot,
+            rejectedByTypeCount = rejectedTotal
         )
     }
 

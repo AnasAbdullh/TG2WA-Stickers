@@ -22,8 +22,9 @@ import com.tg2wa.stickers.domain.converter.LocalMediaInput
 import com.tg2wa.stickers.domain.converter.LocalMediaKind
 import com.tg2wa.stickers.domain.model.ConversionStage
 import com.tg2wa.stickers.reporting.CrashReportManager
+import com.tg2wa.stickers.util.formatLocalizedConversionWarning
 import com.tg2wa.stickers.util.isNetworkAvailable
-import com.tg2wa.stickers.util.resolveFriendlyNetworkError
+import com.tg2wa.stickers.util.resolveUserErrorMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -192,7 +193,11 @@ class PackConversionWorker(
                     .putString(KEY_PACK_TITLE, packDto.title)
                     .putStringArray(KEY_CREATED_PACK_IDS, ids)
                     .apply {
-                        output.warningMessage?.let { putString(KEY_WARNING, it) }
+                        formatLocalizedConversionWarning(
+                            applicationContext,
+                            output.skippedCount,
+                            output.rejectedByTypeCount
+                        )?.let { putString(KEY_WARNING, it) }
                     }
                     .build()
             )
@@ -321,7 +326,11 @@ class PackConversionWorker(
                     .putString(KEY_PACK_TITLE, packTitle)
                     .putStringArray(KEY_CREATED_PACK_IDS, ids)
                     .apply {
-                        output.warningMessage?.let { putString(KEY_WARNING, it) }
+                        formatLocalizedConversionWarning(
+                            applicationContext,
+                            output.skippedCount,
+                            output.rejectedByTypeCount
+                        )?.let { putString(KEY_WARNING, it) }
                     }
                     .build()
             )
@@ -474,11 +483,8 @@ class PackConversionWorker(
         fun telegramWorkName(packName: String): String =
             "$TELEGRAM_WORK_PREFIX${packName.trim().lowercase(Locale.ROOT)}"
 
-        internal fun resolveTelegramErrorMessage(context: Context, throwable: Throwable): String {
-            return resolveFriendlyNetworkError(context, throwable)
-                ?: throwable.message
-                ?: context.getString(R.string.worker_conversion_failed)
-        }
+        internal fun resolveTelegramErrorMessage(context: Context, throwable: Throwable): String =
+            resolveUserErrorMessage(context, throwable, R.string.worker_conversion_failed)
 
         internal fun workerNotificationId(workerId: UUID): Int =
             NOTIFICATION_ID_BASE + ((workerId.hashCode() and 0x7FFF_FFFF) % 100_000) + 1

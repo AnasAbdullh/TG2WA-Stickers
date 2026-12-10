@@ -356,4 +356,12 @@
     <string name="picker_gallery_subtitle">Pick photos, GIFs, and videos directly from your gallery</string>
     <string name="picker_files_title">File Manager</string>
     <string name="picker_files_subtitle">Browse folders and files on your device</string>
+    <string name="error_pack_min_stickers_same_type">WhatsApp requires at least 3 valid stickers of the same type (static or animated) per pack.</string>
+    <string name="error_pack_fewer_than_three_compliant">Conversion failed: fewer than 3 valid WhatsApp-compliant stickers remained.</string>
+    <string name="error_no_convertible_telegram_stickers">No convertible stickers found in this Telegram pack.</string>
+    <string name="error_no_convertible_local_files">No convertible local media files selected.</string>
+    <string name="error_telegram_fetch_failed">Failed to fetch Telegram sticker pack. Please try again.</string>
+    <string name="resign_pack_failed_generic">Failed to re-sign pack. Please try again.</string>
+    <string name="warning_items_skipped">%1$d item(s) skipped because they failed conversion, exceeded WhatsApp limits, or were unsupported.</string>
+    <string name="warning_items_excluded_min_pack">%1$d item(s) excluded because WhatsApp requires at least 3 stickers per static/animated pack.</string>
 </resources>

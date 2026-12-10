@@ -11,6 +11,8 @@ import com.tg2wa.stickers.data.remote.ProxyApiClient
 import com.tg2wa.stickers.data.remote.StreamedDownloadItem
 import com.tg2wa.stickers.data.remote.dto.TelegramPackDto
 import com.tg2wa.stickers.domain.converter.ConversionEngine
+import com.tg2wa.stickers.domain.converter.ConversionException
+import com.tg2wa.stickers.domain.converter.ConversionFailureReason
 import com.tg2wa.stickers.domain.converter.ConversionOutput
 import com.tg2wa.stickers.domain.converter.ConversionSemaphore
 import com.tg2wa.stickers.domain.converter.FFmpegKitRunner
@@ -300,7 +302,10 @@ class StickerPackRepository(
                     items = effectiveInputs.map { SplitCandidate(isAnimated = it.isAnimated, payload = it) }
                 )
                 if (splitResult.chunks.isEmpty()) {
-                    error("WhatsApp requires at least 3 stickers per pack.")
+                    throw ConversionException(
+                        ConversionFailureReason.MIN_STICKERS_SAME_TYPE,
+                        "WhatsApp requires at least 3 stickers per pack."
+                    )
                 }
 
                 val bundles = mutableListOf<Pair<StickerPackEntity, List<StickerEntity>>>()
