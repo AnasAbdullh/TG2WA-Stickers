@@ -20,18 +20,27 @@
 
 ---
 
+## 📸 Screenshots
+
+| Import & WhatsApp Vault | My Packs | Settings |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/Screenshot_2026-12-11-16-27-06-974_com.tg2wa.stickers.jpg" alt="Import and WhatsApp Vault screen" width="250" /> | <img src="docs/screenshots/Screenshot_2026-12-11-16-27-10-629_com.tg2wa.stickers.jpg" alt="My Packs screen" width="250" /> | <img src="docs/screenshots/Screenshot_2026-12-11-16-27-14-325_com.tg2wa.stickers.jpg" alt="Settings screen" width="250" /> |
+
+---
+
 ## ✨ Highlights
 
 - **🔄 Full Telegram Format Support** — Handles static `.webp`, animated video `.webm`, vector `.tgs`, and custom emoji packs (`t.me/addemoji/...`) via direct links (`ACTION_VIEW`) or Android Share (`ACTION_SEND`).
 - **⚡ 100% On-Device Conversion & Auto-Rescue** — Local processing with `FFmpegKit`, `Lottie`, and `WorkManager`. Automatically rescues malformed/0×0 single-frame `.webm` stickers via lossless 2-frame alpha-delta encoding so no sticker gets silently dropped.
+- **🚀 Concurrent Multi-Pack Imports** — Import and convert multiple Telegram sticker packs in parallel without waiting one by one.
 - **🌐 VPN-Free & Zero-Config Proxy** — Pre-configured with a stateless Render proxy (`https://tg2wa-proxy.onrender.com`, customizable in Settings) plus a `System DNS → Cloudflare DoH → Google DoH` fallback chain. `TELEGRAM_BOT_TOKEN` never ships inside the APK.
 - **📦 Smart WhatsApp Splitting & Compliance** — Automatically separates static and animated stickers, enforces WhatsApp's `3–30` rule (e.g., `31 → 28 + 3`), and generates compliant `96×96` PNG tray icons (`≤ 48 KB`).
-- **🗂️ WhatsApp Vault & Re-Signer** — Browse local WhatsApp stickers, re-sign them into new or existing packs (with optional outline/stroke customization), and safely delete originals via SAF.
+- **🗂️ WhatsApp Vault & Re-Signer** — Instant cache-first loading of local WhatsApp stickers with quiet background refresh, live white/black outline preview, quick re-signing for even 1–2 stickers (with automatic transparent padding), and safe original deletion via SAF.
 - **🎞️ Media Export (PNG / GIF / MP4)** — Export any sticker or pack cleanly to your device Gallery as lossless transparent `.png`, animated `.gif`, or `.mp4`.
 - **💾 Full ZIP Backup & Restore** — Export and restore all saved sticker packs, stickers, and metadata in a single portable archive.
 - **🤖 Built-in Telegram `.wastickers` Bot** — Companion Render webhook bot for iPhone/cross-platform users (`bot.mjs`) generating `.wastickers` bundles on the fly.
 - **🔔 ABI-Aware Auto-Update Checker & Notices** — Checks GitHub Releases cleanly (`arm64-v8a` / `armeabi-v7a` matching), displays localized release notes, and supports dismissible remote banners.
-- **🌍 Bilingual Material 3 UI** — Full **English & Arabic (RTL)** support, dark oceanic theme, offline Room storage, and dual chooser support for **WhatsApp** & **WhatsApp Business**.
+- **🌍 Bilingual Material 3 UI** — Full **English & Arabic (RTL)** support with localized error handling, dark oceanic theme, offline Room storage, and dual chooser support for **WhatsApp** & **WhatsApp Business**.
 
 ---
 
@@ -52,7 +61,7 @@
 2. Download the APK matching your device architecture:
    - **`app-arm64-v8a-release.apk`** (64-bit, recommended for modern Android devices — v1.4.1)
    - **`app-armeabi-v7a-release.apk`** (32-bit, for older ARM devices — v1.4.1)
-3. Install the APK, paste any `https://t.me/addstickers/...` or `https://t.me/addemoji/...` link, or import images/videos directly from Gallery.
+3. Install the APK, paste any `https://t.me/addstickers/...` or `https://t.me/addemoji/...` link, or import images/videos directly from Gallery or File Manager.
 
 ---
 
@@ -60,11 +69,11 @@
 
 ```text
 .
-├── android/          # Native Kotlin Android app (Jetpack Compose, Room, WorkManager, FFmpegKit, Lottie)
-├── render-proxy/     # Node.js HTTP proxy & .wastickers Telegram bot for Render (recommended)
-└── worker/           # Stateless Cloudflare Worker proxy alternative
-
-
+├── .github/workflows/ # CI/CD unit tests & automated signed APK releases on v* tags
+├── android/           # Native Kotlin Android app (Jetpack Compose, Room, WorkManager, FFmpegKit, Lottie)
+├── docs/screenshots/  # App UI screenshots
+├── render-proxy/      # Node.js HTTP proxy & .wastickers Telegram bot for Render (recommended)
+└── worker/            # Stateless Cloudflare Worker proxy alternative
 ```
 
 ---
@@ -80,7 +89,6 @@
 ```powershell
 cd android
 .\gradlew.bat testDebugUnitTest assembleDebug --no-daemon --console=plain
-
 ```
 
 ### Signed Release APKs (`arm64-v8a` & `armeabi-v7a` + R8 Shrinking)
@@ -91,25 +99,21 @@ storeFile=keystore/tg2wa-release.jks
 storePassword=YOUR_STORE_PASSWORD
 keyAlias=tg2wa_release
 keyPassword=YOUR_KEY_PASSWORD
-
 ```
-
 
 2. *(Optional)* Override the default proxy URL in `android/local.properties`:
 ```properties
 TG2WA_PROXY_BASE_URL=https://your-proxy.onrender.com
-
 ```
-
 
 3. Build:
 ```powershell
 .\gradlew.bat testDebugUnitTest assembleRelease --no-daemon --console=plain
-
 ```
 
-
 Outputs in `android/app/build/outputs/apk/release/`: `app-arm64-v8a-release.apk` and `app-armeabi-v7a-release.apk`.
+
+*(Pushing a `v*` tag automatically runs all unit tests, signs both ABI APKs, and publishes a GitHub Release via `.github/workflows/ci.yml`.)*
 
 ---
 
@@ -124,10 +128,7 @@ Outputs in `android/app/build/outputs/apk/release/`: `app-arm64-v8a-release.apk`
 cd render-proxy
 npm install
 npm test
-
 ```
-
-
 
 ### Option B: Cloudflare Worker (`worker/`)
 
@@ -136,9 +137,4 @@ cd worker
 npm install
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler deploy
-
 ```
-
----
-
----
