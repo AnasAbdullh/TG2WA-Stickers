@@ -1,6 +1,7 @@
 package com.tg2wa.stickers.data.remote
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -55,11 +56,46 @@ class SmartProxyRouter(
     private val edgeBaseUrl: String = BuildConfig.TG2WA_CF_WORKER_URL,
     private val fallbackBaseUrl: String = BuildConfig.TG2WA_PROXY_BASE_URL,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
-    private val nowMillis: () -> Long = { System.currentTimeMillis() }
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    private var prefs: SharedPreferences? = null
 ) {
     private val lock = Any()
     private var stickyBackend: ProxyBackend? = null
     private var edgeUnavailableUntilMs: Long = 0L
+
+    fun bindPreferences(context: Context) {
+        val sharedPrefs = runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull() ?: return
+
+        synchronized(lock) {
+            prefs = sharedPrefs
+            val savedUntil = sharedPrefs.getLong(KEY_EDGE_UNAVAILABLE_UNTIL_MS, 0L)
+            val savedBackendName = sharedPrefs.getString(KEY_STICKY_BACKEND, null)
+            val savedBackend = savedBackendName?.let { name ->
+                ProxyBackend.values().firstOrNull { it.name == name }
+            }
+            val now = nowMillis()
+            if (savedUntil > now) {
+                edgeUnavailableUntilMs = savedUntil
+                stickyBackend = ProxyBackend.RENDER_FALLBACK
+            } else {
+                if (savedUntil > 0L) {
+                    clearPersistedStateLocked(sharedPrefs)
+                }
+                if (savedBackend == ProxyBackend.CLOUDFLARE_EDGE) {
+                    stickyBackend = ProxyBackend.CLOUDFLARE_EDGE
+                }
+            }
+        }
+    }
+
+    private fun clearPersistedStateLocked(sharedPrefs: SharedPreferences) {
+        sharedPrefs.edit()
+            .remove(KEY_EDGE_UNAVAILABLE_UNTIL_MS)
+            .remove(KEY_STICKY_BACKEND)
+            .apply()
+    }
 
     fun isEdgeConfigured(): Boolean {
         val edge = edgeBaseUrl.trim().trimEnd('/')
@@ -84,6 +120,7 @@ class SmartProxyRouter(
             }
             if (stickyBackend == ProxyBackend.RENDER_FALLBACK && now >= edgeUnavailableUntilMs) {
                 stickyBackend = null
+                prefs?.let { clearPersistedStateLocked(it) }
             }
             return ProxyBackend.CLOUDFLARE_EDGE to edgeBaseUrl.trim().trimEnd('/')
         }
@@ -96,13 +133,22 @@ class SmartProxyRouter(
         synchronized(lock) {
             edgeUnavailableUntilMs = 0L
             stickyBackend = ProxyBackend.CLOUDFLARE_EDGE
+            prefs?.edit()
+                ?.putLong(KEY_EDGE_UNAVAILABLE_UNTIL_MS, 0L)
+                ?.putString(KEY_STICKY_BACKEND, ProxyBackend.CLOUDFLARE_EDGE.name)
+                ?.apply()
         }
     }
 
     fun markEdgeFailed() {
         synchronized(lock) {
-            edgeUnavailableUntilMs = nowMillis() + cooldownMs
+            val until = nowMillis() + cooldownMs
+            edgeUnavailableUntilMs = until
             stickyBackend = ProxyBackend.RENDER_FALLBACK
+            prefs?.edit()
+                ?.putLong(KEY_EDGE_UNAVAILABLE_UNTIL_MS, until)
+                ?.putString(KEY_STICKY_BACKEND, ProxyBackend.RENDER_FALLBACK.name)
+                ?.apply()
         }
     }
 
@@ -112,6 +158,7 @@ class SmartProxyRouter(
             if (stickyBackend == ProxyBackend.RENDER_FALLBACK) {
                 stickyBackend = null
             }
+            prefs?.let { clearPersistedStateLocked(it) }
         }
     }
 
@@ -122,7 +169,10 @@ class SmartProxyRouter(
     }
 
     companion object {
-        const val DEFAULT_COOLDOWN_MS = 15 * 60 * 1000L
+        const val DEFAULT_COOLDOWN_MS = 60 * 60 * 1000L
+        private const val PREFS_NAME = "tg2wa_proxy_router"
+        private const val KEY_EDGE_UNAVAILABLE_UNTIL_MS = "edge_unavailable_until_ms"
+        private const val KEY_STICKY_BACKEND = "sticky_backend"
     }
 }
 
@@ -191,6 +241,10 @@ class ProxyApiClient(
     private val clientKey: String = BuildConfig.PROXY_CLIENT_KEY,
     private val telegramApiOrigin: String = TELEGRAM_API_ORIGIN
 ) {
+
+    fun attachContext(context: Context) {
+        router.bindPreferences(context)
+    }
 
     internal fun resolveExplicitCustomUrl(callerBaseUrl: String): String? {
         val callerCleaned = callerBaseUrl.trim().trimEnd('/')
@@ -731,16 +785,17 @@ class ProxyApiClient(
         const val DNS_LOG_TAG = "TG2WA_DNS"
         const val TELEGRAM_API_ORIGIN = "https://api.telegram.org"
 
-        const val EDGE_CONNECT_TIMEOUT_MS = 8_000L
-        const val EDGE_READ_TIMEOUT_MS = 12_000L
-        const val EDGE_WRITE_TIMEOUT_MS = 30_000L
+        const val EDGE_CALL_TIMEOUT_MS = 4_000L
+        const val EDGE_CONNECT_TIMEOUT_MS = 2_500L
+        const val EDGE_READ_TIMEOUT_MS = 3_500L
+        const val EDGE_WRITE_TIMEOUT_MS = 10_000L
 
         const val FALLBACK_CONNECT_TIMEOUT_MS = 15_000L
         const val FALLBACK_READ_TIMEOUT_MS = 60_000L
         const val FALLBACK_WRITE_TIMEOUT_MS = 30_000L
 
         internal fun isEdgeBlockOrServerFailure(httpCode: Int): Boolean =
-            httpCode == 403 || httpCode in 500..599
+            httpCode == 403 || httpCode == 451 || httpCode in 500..599
 
         internal fun isTransientStatus(httpCode: Int, apiErrorCode: Int?): Boolean =
             httpCode == 429 || apiErrorCode == 429 ||
@@ -871,12 +926,15 @@ class ProxyApiClient(
 
         fun defaultEdgeOkHttpClient(baseClient: OkHttpClient = defaultOkHttpClient()): OkHttpClient =
             baseClient.newBuilder()
+                .callTimeout(EDGE_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .connectTimeout(EDGE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .readTimeout(EDGE_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .writeTimeout(EDGE_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false)
                 .build()
 
         fun registerNetworkChangeCallback(context: Context, router: SmartProxyRouter) {
+            router.bindPreferences(context)
             val cm = runCatching {
                 context.getSystemService(ConnectivityManager::class.java)
             }.getOrNull() ?: return
@@ -940,8 +998,8 @@ class ProxyApiClient(
             val resilientDns = createResilientDns(
                 providers = listOf(
                     "SystemDNS" to Dns.SYSTEM,
-                    "CloudflareDoH(1.1.1.1)" to cloudflareDoh,
-                    "GoogleDoH(8.8.8.8)" to googleDoh
+                    "GoogleDoH(8.8.8.8)" to googleDoh,
+                    "CloudflareDoH(1.1.1.1)" to cloudflareDoh
                 )
             )
 
