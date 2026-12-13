@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/AnasAbdullh/TG2WA-Stickers/releases/latest">
-    <img src="https://img.shields.io/badge/⬇️%20Download%20Latest%20APK-v1.4.1-25D366?style=for-the-badge" alt="Download Latest APK" />
+    <img src="https://img.shields.io/badge/⬇️%20Download%20Latest%20APK-v1.4.3-25D366?style=for-the-badge" alt="Download Latest APK" />
   </a>
 </p>
 
