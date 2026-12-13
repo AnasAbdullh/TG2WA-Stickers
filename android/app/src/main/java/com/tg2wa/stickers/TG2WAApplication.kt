@@ -253,9 +253,14 @@ class AppContainer(context: Context) {
         okHttpClient = httpClient,
         updatePreferences = updatePreferences
     )
-    val remoteNoticeFetcher: RemoteNoticeFetcher = RemoteNoticeFetcher(
+val remoteNoticeFetcher: RemoteNoticeFetcher = RemoteNoticeFetcher(
         okHttpClient = httpClient,
-        updatePreferences = updatePreferences
+        updatePreferences = updatePreferences,
+        noticeUrl = if (BuildConfig.DEBUG) {
+            "https://raw.githubusercontent.com/AnasAbdullh/TG2WA-Stickers/main/notice-dev.json"
+        } else {
+            RemoteNoticeFetcher.DEFAULT_NOTICE_URL
+        }
     )
 
     private val ffmpegRunner = FFmpegKitRunner()
