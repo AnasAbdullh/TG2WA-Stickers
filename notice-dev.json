@@ -1,10 +1,12 @@
 {
-  "id": "dev_test_1",
+  "id": "dev_test_2",
   "active": true,
+  "notify": true,
   "type": "info",
-  "title_en": "Developer Notice Test",
-  "title_ar": "تجربة رسالة المطور",
-  "body_en": "This is a test notice visible only in Debug builds.",
-  "body_ar": "هذه رسالة تجريبية تظهر في نسخة التطوير (Debug) فقط.",
+  "title_en": "Notification Test",
+  "title_ar": "تجربة إشعار الشريط العلوي",
+  "body_en": "Status bar notification is working!",
+  "body_ar": "إشعار شريط الهاتف العلوي شغّال بنجاح!",
   "action_url": ""
 }
+
