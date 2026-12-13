@@ -26,6 +26,7 @@ import com.tg2wa.stickers.ui.theme.ThemeMode
 import com.tg2wa.stickers.update.RemoteNoticeFetcher
 import com.tg2wa.stickers.update.SharedPreferencesUpdatePreferences
 import com.tg2wa.stickers.update.UpdateChecker
+import com.tg2wa.stickers.worker.UpdateNotificationWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -326,6 +327,7 @@ class TG2WAApplication : Application(), SingletonImageLoader.Factory {
         container = AppContainer(this)
         ProxyApiClient.registerNetworkChangeCallback(this, container.proxyRouter)
         container.crashReportManager.installUncaughtExceptionHandler()
+        UpdateNotificationWorker.schedulePeriodic(this)
         if (container.proxySettings.isAutoCrashReportingEnabled() &&
             container.crashReportManager.pendingCrashFile.exists()
         ) {

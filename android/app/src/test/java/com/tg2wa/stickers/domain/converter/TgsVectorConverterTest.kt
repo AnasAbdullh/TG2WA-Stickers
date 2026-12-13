@@ -1,15 +1,23 @@
 package com.tg2wa.stickers.domain.converter
 
+import android.app.Application
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.GZIPOutputStream
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class TgsVectorConverterTest {
 
     @get:Rule
@@ -48,5 +56,52 @@ class TgsVectorConverterTest {
         val vf = args[args.indexOf("-vf") + 1]
         assertTrue(vf.contains("fps=15"))
         assertTrue(vf.contains("format=rgba"))
+    }
+
+    @Test
+    fun `computeTotalRenderFrames enforces minimum frame floor for ultra-short compositions`() {
+        val converter = TgsVectorConverter(tempFolder.root)
+        val frames = converter.computeTotalRenderFrames(
+            durationMs = 16.67f,
+            fps = TgsVectorConverter.BASE_RENDER_FPS,
+            maxDurationSeconds = TgsVectorConverter.MAX_DURATION_CAP_SECONDS
+        )
+        assertTrue("Expected at least 8 frames for 0.5s floor at 15fps, got $frames", frames >= 8)
+    }
+
+    @Test
+    fun `ultra-short static-like tgs falls back to AnimatedWebpTwoFrameHelper when output collapses to single frame`() = runTest {
+        val ultraShortJson = """{"v":"5.5.2","fr":60,"ip":0,"op":1,"w":512,"h":512,"layers":[]}"""
+        val tgsFile = File(tempFolder.root, "ultra_short.tgs")
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { it.write(ultraShortJson.toByteArray(Charsets.UTF_8)) }
+        tgsFile.writeBytes(baos.toByteArray())
+
+        val output = File(tempFolder.root, "out.webp")
+        val invokedInputs = mutableListOf<String>()
+
+        val converter = TgsVectorConverter(
+            tempRootDir = tempFolder.root,
+            ffmpegRunner = FfmpegRunner { args ->
+                val inputArg = args[args.indexOf("-i") + 1]
+                invokedInputs += inputArg
+                val outTarget = File(args.last())
+                if (inputArg.contains("frame_%04d.png")) {
+                    // Simulate libwebp_anim collapsing identical frames into a 1-frame static WebP
+                    TestMediaFixtures.writeStaticWebp(outTarget, 512, 512, 12_000)
+                } else {
+                    // Simulate AnimatedWebpTwoFrameHelper producing a valid 2-frame animated WebP
+                    TestMediaFixtures.writeAnimatedWebp(outTarget, targetSize = 60_000)
+                }
+                FfmpegExecutionResult(true, 0, "")
+            }
+        )
+
+        val result = converter.convert(tgsFile, output)
+        assertTrue("Expected conversion to succeed via 2-frame rescue, got ${result.exceptionOrNull()}", result.isSuccess)
+        assertNull(WhatsAppValidationSpec.validateAnimatedSticker(output))
+        assertEquals(2, invokedInputs.size)
+        assertTrue(invokedInputs[0].contains("frame_%04d.png"))
+        assertTrue(invokedInputs[1].contains("frame_%d.png"))
     }
 }

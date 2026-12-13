@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
+        requestNotificationPermissionOnFirstLaunch()
         handleIncomingIntent(intent)
 
         setContent {
@@ -103,6 +104,13 @@ class MainActivity : ComponentActivity() {
         intent.clipData = null
         intent.removeExtra(Intent.EXTRA_TEXT)
         intent.removeExtra(Intent.EXTRA_STREAM)
+    }
+
+    private fun requestNotificationPermissionOnFirstLaunch() {
+        val prefs = getSharedPreferences("tg2wa_updates", MODE_PRIVATE)
+        if (prefs.getBoolean("notification_permission_prompted", false)) return
+        prefs.edit().putBoolean("notification_permission_prompted", true).apply()
+        requestNotificationPermissionIfNeeded()
     }
 
     private fun requestNotificationPermissionIfNeeded() {

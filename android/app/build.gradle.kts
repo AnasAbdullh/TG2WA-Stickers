@@ -38,8 +38,8 @@ android {
         applicationId = "com.tg2wa.stickers"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.4.2"
+        versionCode = 8
+        versionName = "1.4.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PROXY_BASE_URL", "\"$proxyBaseUrl\"")

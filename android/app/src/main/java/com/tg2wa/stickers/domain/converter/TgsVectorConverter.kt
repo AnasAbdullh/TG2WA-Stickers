@@ -54,6 +54,7 @@ class TgsVectorConverter(
                         maxDurationSeconds = MAX_DURATION_CAP_SECONDS
                     )
 
+                    var singleFrameCollapse = false
                     for (pass in ADAPTIVE_LADDER) {
                         currentCoroutineContext().ensureActive()
                         if (outputFile.exists()) outputFile.delete()
@@ -74,6 +75,20 @@ class TgsVectorConverter(
                             "TgsVectorConverter pass(fps=${pass.fps},q=${pass.quality}) rejected ${inputFile.name}: $validationIssue"
                         )
                         lastFailureLog = validationIssue
+                        if (isSingleFrameCollapseIssue(validationIssue)) {
+                            singleFrameCollapse = true
+                            break
+                        }
+                    }
+
+                    if (singleFrameCollapse) {
+                        currentCoroutineContext().ensureActive()
+                        val frameZero = File(framesDir, "frame_0000.png")
+                        if (rescueWithTwoFrameAnimatedWebp(frameZero, outputFile)) {
+                            return@runCatching outputFile
+                        }
+                        lastFailureLog = WhatsAppValidationSpec.validateAnimatedSticker(outputFile)
+                            ?: "2-frame animated rescue failed"
                     }
                 } finally {
                     framesDir.deleteRecursively()
@@ -94,15 +109,64 @@ class TgsVectorConverter(
             it.readText()
         }
 
+    internal fun computeTotalRenderFrames(
+        durationMs: Float,
+        fps: Int,
+        maxDurationSeconds: Double
+    ): Int {
+        val safeDurationMs = durationMs.takeIf { it > 0f } ?: 3000f
+        val effectiveDurationSec = min(safeDurationMs / 1000f, maxDurationSeconds.toFloat())
+        val minFrames = if (effectiveDurationSec < MIN_EFFECTIVE_DURATION_SECONDS) {
+            max(WhatsAppValidationSpec.ANIMATED_MIN_FRAMES, (MIN_EFFECTIVE_DURATION_SECONDS * fps).roundToInt())
+        } else {
+            WhatsAppValidationSpec.ANIMATED_MIN_FRAMES
+        }
+        return max(minFrames, (effectiveDurationSec * fps).roundToInt())
+    }
+
+    private fun isSingleFrameCollapseIssue(validationIssue: String): Boolean =
+        validationIssue.contains("missing VP8X/ANIM", ignoreCase = true) ||
+            validationIssue.startsWith("frameCount=", ignoreCase = true)
+
+    private fun rescueWithTwoFrameAnimatedWebp(
+        frameZeroFile: File,
+        outputFile: File
+    ): Boolean {
+        if (!frameZeroFile.exists() || frameZeroFile.length() == 0L) return false
+        if (outputFile.exists()) outputFile.delete()
+
+        val decodedBitmap = AnimatedWebpTwoFrameHelper.decodeBitmap(frameZeroFile)
+        val encodeRes = if (decodedBitmap != null) {
+            try {
+                AnimatedWebpTwoFrameHelper.encodeBitmapAsTwoFrameAnimatedWebp(
+                    sourceBitmap = decodedBitmap,
+                    outputFile = outputFile,
+                    tempRootDir = tempRootDir,
+                    ffmpegRunner = ffmpegRunner
+                )
+            } finally {
+                decodedBitmap.recycle()
+            }
+        } else {
+            FfmpegWebpCodec.executeWithAnimFallback(ffmpegRunner) { codec ->
+                AnimatedWebpTwoFrameHelper.buildTwoFrameArgs(frameZeroFile.absolutePath, outputFile, codec)
+            }
+        }
+        if (!encodeRes.isSuccess) return false
+        return WhatsAppValidationSpec.validateAnimatedSticker(outputFile) == null
+    }
+
     private fun renderFrames(
         composition: LottieComposition,
         framesDir: File,
         fps: Int,
         maxDurationSeconds: Double
     ) {
-        val durationMs = composition.duration.takeIf { it > 0f } ?: 3000f
-        val effectiveDurationSec = min(durationMs / 1000f, maxDurationSeconds.toFloat())
-        val totalFrames = max(WhatsAppValidationSpec.ANIMATED_MIN_FRAMES, (effectiveDurationSec * fps).roundToInt())
+        val totalFrames = computeTotalRenderFrames(
+            durationMs = composition.duration,
+            fps = fps,
+            maxDurationSeconds = maxDurationSeconds
+        )
 
         val compBounds = composition.bounds
         val compWidth = compBounds.width().coerceAtLeast(1)
@@ -124,7 +188,7 @@ class TgsVectorConverter(
         try {
             for (frameIdx in 0 until totalFrames) {
                 bitmap.eraseColor(Color.TRANSPARENT)
-                val progress = if (totalFrames <= 1) 0f else frameIdx.toFloat() / totalFrames.toFloat()
+                val progress = if (totalFrames <= 1) 0f else frameIdx.toFloat() / (totalFrames - 1).toFloat()
                 drawable.progress = progress
 
                 canvas.save()
@@ -173,6 +237,7 @@ class TgsVectorConverter(
     companion object {
         const val BASE_RENDER_FPS = 15
         const val MAX_DURATION_CAP_SECONDS = 9.5
+        const val MIN_EFFECTIVE_DURATION_SECONDS = 0.5f
 
         val ADAPTIVE_LADDER = listOf(
             CompressionPass(fps = 15, quality = 70, maxDurationSeconds = 9.5, compressionLevel = 1),

@@ -1,6 +1,6 @@
 {
   "id": "dev_test_2",
-  "active": true,
+  "active": false,
   "notify": true,
   "type": "info",
   "title_en": "Notification Test",

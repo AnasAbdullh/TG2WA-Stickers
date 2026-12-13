@@ -62,6 +62,7 @@ data class RemoteNotice(
     val id: String = "",
     val active: Boolean = false,
     val type: String = "info",
+    val notify: Boolean = false,
     @SerialName("title_en") val titleEn: String = "",
     @SerialName("title_ar") val titleAr: String = "",
     @SerialName("body_en") val bodyEn: String = "",
@@ -115,6 +116,10 @@ interface UpdatePreferences {
     fun setDismissedBannerTag(tagName: String) {}
     fun getDismissedNoticeId(): String? = null
     fun setDismissedNoticeId(noticeId: String) {}
+    fun getNotifiedUpdateTag(): String? = null
+    fun setNotifiedUpdateTag(tagName: String) {}
+    fun getNotifiedNoticeId(): String? = null
+    fun setNotifiedNoticeId(noticeId: String) {}
 }
 
 class SharedPreferencesUpdatePreferences(context: Context) : UpdatePreferences {
@@ -149,11 +154,31 @@ class SharedPreferencesUpdatePreferences(context: Context) : UpdatePreferences {
         prefs.edit().putString(KEY_DISMISSED_NOTICE_ID, cleaned).apply()
     }
 
+    override fun getNotifiedUpdateTag(): String? =
+        prefs.getString(KEY_NOTIFIED_UPDATE_TAG, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    override fun setNotifiedUpdateTag(tagName: String) {
+        val cleaned = tagName.trim()
+        if (cleaned.isEmpty()) return
+        prefs.edit().putString(KEY_NOTIFIED_UPDATE_TAG, cleaned).apply()
+    }
+
+    override fun getNotifiedNoticeId(): String? =
+        prefs.getString(KEY_NOTIFIED_NOTICE_ID, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    override fun setNotifiedNoticeId(noticeId: String) {
+        val cleaned = noticeId.trim()
+        if (cleaned.isEmpty()) return
+        prefs.edit().putString(KEY_NOTIFIED_NOTICE_ID, cleaned).apply()
+    }
+
     companion object {
         const val PREFS_NAME = "tg2wa_updates"
         const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version"
         const val KEY_DISMISSED_BANNER_TAG = "dismissed_banner_tag"
         const val KEY_DISMISSED_NOTICE_ID = "dismissed_notice_id"
+        const val KEY_NOTIFIED_UPDATE_TAG = "notified_update_tag"
+        const val KEY_NOTIFIED_NOTICE_ID = "notified_notice_id"
     }
 }
 
@@ -394,6 +419,15 @@ class UpdateChecker(
         updatePreferences.setDismissedBannerTag(tagName)
     }
 
+    fun isUpdateNotified(tagName: String): Boolean {
+        val notified = updatePreferences.getNotifiedUpdateTag() ?: return false
+        return notified.equals(tagName.trim(), ignoreCase = true)
+    }
+
+    fun markUpdateNotified(tagName: String) {
+        updatePreferences.setNotifiedUpdateTag(tagName)
+    }
+
     companion object {
         const val GITHUB_RELEASES_API_URL =
             "https://api.github.com/repos/AnasAbdullh/TG2WA-Stickers/releases?per_page=10"
@@ -448,6 +482,15 @@ class RemoteNoticeFetcher(
 
     fun dismissNotice(noticeId: String) {
         updatePreferences.setDismissedNoticeId(noticeId)
+    }
+
+    fun isNoticeNotified(noticeId: String): Boolean {
+        val notified = updatePreferences.getNotifiedNoticeId() ?: return false
+        return notified.equals(noticeId.trim(), ignoreCase = true)
+    }
+
+    fun markNoticeNotified(noticeId: String) {
+        updatePreferences.setNotifiedNoticeId(noticeId)
     }
 
     companion object {
