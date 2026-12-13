@@ -73,7 +73,7 @@ class ProxyApiClientTest {
         assertFalse(ProxyApiClient.isValidProxyBaseUrl("not-a-url"))
     }
 
-    @Test
+   @Test
     fun `defaultOkHttpClient and defaultEdgeOkHttpClient configure Render fallback and fast Cloudflare edge timeouts`() {
         val fallback = ProxyApiClient.defaultOkHttpClient()
         assertEquals(32, fallback.dispatcher.maxRequests)
@@ -83,9 +83,11 @@ class ProxyApiClientTest {
         assertEquals(30_000, fallback.writeTimeoutMillis)
 
         val edge = ProxyApiClient.defaultEdgeOkHttpClient(fallback)
-        assertEquals(8_000, edge.connectTimeoutMillis)
-        assertEquals(12_000, edge.readTimeoutMillis)
-        assertEquals(30_000, edge.writeTimeoutMillis)
+        assertEquals(ProxyApiClient.EDGE_CALL_TIMEOUT_MS.toInt(), edge.callTimeoutMillis)
+        assertEquals(ProxyApiClient.EDGE_CONNECT_TIMEOUT_MS.toInt(), edge.connectTimeoutMillis)
+        assertEquals(ProxyApiClient.EDGE_READ_TIMEOUT_MS.toInt(), edge.readTimeoutMillis)
+        assertEquals(ProxyApiClient.EDGE_WRITE_TIMEOUT_MS.toInt(), edge.writeTimeoutMillis)
+        assertFalse(edge.retryOnConnectionFailure)
         assertEquals(5, ProxyApiClient.DEFAULT_DOWNLOAD_CONCURRENCY)
         assertTrue(ProxyApiClient.isTransientStatus(504, null))
 
